@@ -1,2 +1,11 @@
 .DS_Store
 gtfs_subway/
+gtfs_busco/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+.env
+!.env.example
