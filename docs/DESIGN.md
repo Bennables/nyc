@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.2.2
+Version: 0.2.3
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 The "What changed" section below lists the differences from earlier versions of this document and of the system.
@@ -11,7 +11,16 @@ Sections marked "Proposal" are ideas for later and are not decisions.
 Newest first.
 Each entry covers both this document and the system it describes.
 
-### 0.2.2 - this revision (`frontend/src/components/RouteFilter.tsx`)
+### 0.2.3 - this revision: a simpler basemap (`frontend/src/basemap.ts`)
+
+- The map was too busy because of the CARTO basemap underneath the transit layers: building outlines, every side street and alley, railroad lines, street-name and point-of-interest labels, and small place names.
+- The frontend now fetches CARTO's style and removes those layers before the map is created. Water, parks, major roads, airports, borough boundaries and city and neighborhood names stay.
+- The same rule works for the light and dark styles, which share layer ids, and the map survives switching between them.
+- The map waits for the simplified style before it appears, so it never flashes the full-detail one first. If the style cannot be fetched, the original full-detail style is used instead.
+- The transit data, API and database did not change.
+- Document changes: sections 9.1, 9.7, the decision log and the limitations.
+
+### 0.2.2 - the subway group (`frontend/src/components/RouteFilter.tsx`)
 
 - The subway routes are now a collapsible group named "Subway", collapsed at start like the nine bus groups, so the whole route list fits in the sidebar without scrolling.
 - Like the bus groups, it opens by itself when one of its routes is highlighted, for example after choosing a route from search.
@@ -561,7 +570,8 @@ About 1,000 lines of TypeScript plus 133 lines of CSS.
 | `components/StationPanel.tsx` | Details for a selected station or bus stop. |
 | `components/RouteFilter.tsx` | Layer toggles and route chips. |
 | `components/Bullet.tsx` | The route symbol: circle, diamond or bus pill. |
-| `theme.ts` | Basemap URLs and map colors per color scheme. |
+| `theme.ts` | The light or dark setting and the map colors for each. |
+| `basemap.ts` | Fetches CARTO's basemap style and removes the detail layers (section 9.7). |
 | `maplibre-worker.ts` | Registers MapLibre's web worker (section 11.1). |
 | `types.ts` | Types for API responses and selection. |
 
@@ -636,7 +646,7 @@ Choosing a route highlights it, and choosing a place selects it.
 - Subway routes use official circles. Express variants are diamonds. Bus routes are rounded pills.
 - Bus colors are the feed's official colors with their saturation reduced by 35%, on both the map lines and the route pills, so the subway keeps the MTA's full colors and stands out. This is done in the frontend (`BUS_MUTE` in `useTransitData.ts`), and the API still serves the official colors.
 - The theme follows the operating system setting (light or dark) and changes the basemap too. There is no manual switch.
-- Basemaps are CARTO Positron and Dark Matter.
+- Basemaps are CARTO Positron and Dark Matter, simplified in the frontend by `basemap.ts`. It removes building outlines, side streets, alleys and footpaths, railroad lines, point-of-interest labels, street names other than major roads, house numbers, and the names of villages, hamlets, creeks and ponds. Water, parks, major roads, airports, borough boundaries and city and neighborhood names remain, so the transit lines are the most prominent thing on the map.
 - Below 720 px wide, the sidebar becomes a panel at the top, the zoom buttons are hidden, and the map attribution stays visible.
 
 ### 9.8 Build and dev server
@@ -736,6 +746,7 @@ These shaped the current design and are worth remembering.
 | Duplicate bus stops | The NYC Transit record wins over the Bus Company record, routes are unioned | Bus Company first, prefix ids per feed | Same physical stop, so merge. NYC Transit is the primary source |
 | Shuttle routes | Skipped | Load them | They are placeholders with no trips |
 | Bus route groups | Nine groups, X routes with Brooklyn express | Fewer, coarser groups | Matches how riders think of the routes |
+| Basemap detail | Remove building, side street, rail and small label layers from CARTO's style in the frontend | Keep full detail, a different basemap provider, a detail toggle | Keeps the familiar basemap but lets the transit lines stand out. No new service |
 | Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2) | Expanded, or subway always visible | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
 | Loader parallelism | One process per bus feed | Single process | The feeds are independent and parsing dominates the load |
 | Link scope | Bus to bus and bus to subway | Bus to subway only, also subway to subway | Subway data is authoritative where it exists |
@@ -761,6 +772,7 @@ These shaped the current design and are worth remembering.
 - **Development setup only.** There is no authentication, rate limiting, CORS policy (the dev proxy avoids needing one), container image, CI or monitoring.
 - **Large GeoJSON.** All lines and stops are sent at once. This is acceptable at 364 KB gzipped for lines and 304 KB for bus stops, but a larger network would need tiling or viewport queries.
 - **Accessibility is partial.** Search, chips and panels have labels and keyboard support, but the map itself is not keyboard-navigable.
+- **The basemap simplification depends on CARTO's layer ids.** If CARTO renames layers, the removed layers would reappear (the map still works), and the id patterns in `basemap.ts` would need updating. The map also waits for one extra small request, the style file, before it appears.
 - **Frontend has no automated tests.** UI regressions are caught only by manual checks.
 
 ## 14. Proposal: live updates (not decided)
