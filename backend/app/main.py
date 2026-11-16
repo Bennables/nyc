@@ -1,182 +1,106 @@
 from __future__ import annotations
 
+import json
 import logging
-import os
+from collections.abc import Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
-from .gtfs import Dataset, Mode, Route, load_dataset
+from . import repo
+from .cache import ResponseCache, make_client
+from .db import make_pool
+from .schemas import BusStopOut, RouteOut, StationOut
+from .settings import Settings
 
 log = logging.getLogger("uvicorn.error")
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_GTFS_DIR = REPO_ROOT / "gtfs_subway"
-DEFAULT_BUS_DIR = REPO_ROOT / "gtfs_busco"
-CACHE_HEADERS = {"Cache-Control": "public, max-age=3600"}  # static feed, changes ~quarterly
+CACHE_CONTROL = "public, max-age=3600"  # static feed, changes ~quarterly
+GEOJSON = "application/geo+json"
 
 
-class RouteOut(BaseModel):
-    id: str
-    mode: Mode
-    group: str
-    short_name: str
-    long_name: str
-    description: str
-    color: str
-    text_color: str
-    is_express_variant: bool
+def _dump(obj: Any) -> bytes:
+    return json.dumps(obj, separators=(",", ":")).encode()
 
 
-class TransferOut(BaseModel):
-    station_id: str
-    station_name: str
-    min_transfer_time: int
-    route_ids: list[str]
-
-
-class StationOut(BaseModel):
-    id: str
-    name: str
-    lat: float
-    lon: float
-    route_ids: list[str]
-    transfers: list[TransferOut]
-
-
-def _route_out(r: Route) -> RouteOut:
-    return RouteOut(**{f: getattr(r, f) for f in RouteOut.model_fields})
-
-
-def _station_out(ds: Dataset, station_id: str) -> StationOut:
-    s = ds.stations[station_id]
-    return StationOut(
-        id=s.id,
-        name=s.name,
-        lat=s.lat,
-        lon=s.lon,
-        route_ids=list(s.route_ids),
-        transfers=[
-            TransferOut(
-                station_id=t.to_station_id,
-                station_name=ds.stations[t.to_station_id].name,
-                min_transfer_time=t.min_transfer_time,
-                route_ids=list(ds.stations[t.to_station_id].route_ids),
-            )
-            for t in s.transfers
-        ],
-    )
-
-
-def _resolve_bus_dir(explicit: Path | None) -> Path | None:
-    """Bus data is optional: use it when the folder exists, otherwise serve the subway alone."""
-    bus_dir = explicit or Path(os.environ.get("GTFS_BUS_DIR", DEFAULT_BUS_DIR))
-    if (bus_dir / "stops.txt").is_file():
-        return bus_dir
-    log.warning("No bus GTFS feed at %s; serving subway data only", bus_dir)
-    return None
-
-
-def create_app(gtfs_dir: Path | None = None, bus_dir: Path | None = None) -> FastAPI:
-    directory = gtfs_dir or Path(os.environ.get("GTFS_DIR", DEFAULT_GTFS_DIR))
-
+def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.dataset = load_dataset(directory, _resolve_bus_dir(bus_dir))
-        yield
+        cfg = settings or Settings()
+        pool = make_pool(cfg)
+        client = make_client(cfg.redis_url)
+        try:
+            with pool.connection() as conn:
+                version = repo.dataset_version(conn)
+            if version is None:
+                raise RuntimeError("No dataset in Postgres. Run: uv run python -m app.loader")
+
+            def db_version() -> int:
+                with pool.connection() as c:
+                    return repo.dataset_version(c) or 0
+
+            app.state.pool = pool
+            app.state.cache = ResponseCache(client, cfg.cache_prefix, db_version)
+            yield
+        finally:
+            pool.close()
+            if client is not None:
+                client.close()
 
     app = FastAPI(title="NYC Transit API", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-    def dataset(request: Request) -> Dataset:
-        return request.app.state.dataset
+    def cached(request: Request, name: str, build: Callable[[Any], Any], media: str) -> Response:
+        """Serve `build(conn)` as JSON, through the Redis cache."""
+
+        def render() -> bytes:
+            with request.app.state.pool.connection() as conn:
+                return _dump(build(conn))
+
+        body = request.app.state.cache.get_or_build(name, render)
+        return Response(body, media_type=media, headers={"Cache-Control": CACHE_CONTROL})
 
     @app.get("/api/health")
-    def health() -> dict[str, str]:
+    def health(request: Request) -> dict[str, str]:
+        with request.app.state.pool.connection() as conn:
+            conn.execute("SELECT 1")
         return {"status": "ok"}
 
     @app.get("/api/routes", response_model=list[RouteOut])
-    def list_routes(request: Request) -> JSONResponse:
-        ds = dataset(request)
-        body = [
-            _route_out(r).model_dump()
-            for r in sorted(ds.routes.values(), key=lambda r: r.sort_order)
-        ]
-        return JSONResponse(body, headers=CACHE_HEADERS)
+    def list_routes(request: Request) -> Response:
+        return cached(request, "routes", repo.routes, "application/json")
 
     @app.get("/api/stations")
-    def stations_geojson(request: Request) -> JSONResponse:
-        ds = dataset(request)
-        features: list[dict[str, Any]] = [
-            {
-                "type": "Feature",
-                "id": s.id,
-                "geometry": {"type": "Point", "coordinates": [s.lon, s.lat]},
-                "properties": {
-                    "id": s.id,
-                    "name": s.name,
-                    "route_ids": list(s.route_ids),
-                    "has_transfers": bool(s.transfers),
-                },
-            }
-            for s in ds.stations.values()
-        ]
-        return JSONResponse(
-            {"type": "FeatureCollection", "features": features},
-            media_type="application/geo+json",
-            headers=CACHE_HEADERS,
-        )
+    def stations_geojson(request: Request) -> Response:
+        return cached(request, "stations", repo.stations_geojson, GEOJSON)
 
     @app.get("/api/bus/stops")
-    def bus_stops_geojson(request: Request) -> JSONResponse:
-        ds = dataset(request)
-        features: list[dict[str, Any]] = [
-            {
-                "type": "Feature",
-                "id": s.id,
-                "geometry": {"type": "Point", "coordinates": [s.lon, s.lat]},
-                "properties": {"id": s.id, "name": s.name, "route_ids": list(s.route_ids)},
-            }
-            for s in ds.bus_stops.values()
-        ]
-        return JSONResponse(
-            {"type": "FeatureCollection", "features": features},
-            media_type="application/geo+json",
-            headers=CACHE_HEADERS,
-        )
-
-    @app.get("/api/stations/{station_id}", response_model=StationOut)
-    def get_station(station_id: str, request: Request) -> JSONResponse:
-        ds = dataset(request)
-        if station_id not in ds.stations:
-            raise HTTPException(status_code=404, detail=f"Unknown station {station_id!r}")
-        return JSONResponse(_station_out(ds, station_id).model_dump(), headers=CACHE_HEADERS)
+    def bus_stops_geojson(request: Request) -> Response:
+        return cached(request, "bus-stops", repo.bus_stops_geojson, GEOJSON)
 
     @app.get("/api/lines")
-    def lines_geojson(request: Request) -> JSONResponse:
-        ds = dataset(request)
-        features: list[dict[str, Any]] = [
-            {
-                "type": "Feature",
-                "geometry": {"type": "LineString", "coordinates": [list(c) for c in line.coords]},
-                "properties": {
-                    "route_id": line.route_id,
-                    "mode": ds.routes[line.route_id].mode,
-                    "color": ds.routes[line.route_id].color,
-                },
-            }
-            for line in ds.lines
-        ]
-        return JSONResponse(
-            {"type": "FeatureCollection", "features": features},
-            media_type="application/geo+json",
-            headers=CACHE_HEADERS,
-        )
+    def lines_geojson(request: Request) -> Response:
+        return cached(request, "lines", repo.lines_geojson, GEOJSON)
+
+    @app.get("/api/stations/{station_id}", response_model=StationOut)
+    def get_station(station_id: str, request: Request, response: Response) -> StationOut:
+        with request.app.state.pool.connection() as conn:
+            station = repo.station_detail(conn, station_id)
+        if station is None:
+            raise HTTPException(status_code=404, detail=f"Unknown station {station_id!r}")
+        response.headers["Cache-Control"] = CACHE_CONTROL
+        return station
+
+    @app.get("/api/bus/stops/{stop_id}", response_model=BusStopOut)
+    def get_bus_stop(stop_id: str, request: Request, response: Response) -> BusStopOut:
+        with request.app.state.pool.connection() as conn:
+            stop = repo.bus_stop_detail(conn, stop_id)
+        if stop is None:
+            raise HTTPException(status_code=404, detail=f"Unknown bus stop {stop_id!r}")
+        response.headers["Cache-Control"] = CACHE_CONTROL
+        return stop
 
     return app
 

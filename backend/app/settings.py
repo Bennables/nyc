@@ -7,6 +7,9 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = BACKEND_DIR.parent
+DEFAULT_GTFS_DIR = REPO_ROOT / "gtfs_subway"
+DEFAULT_BUS_DIR = REPO_ROOT / "gtfs_busco"
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 

@@ -21,7 +21,7 @@ from . import cache, proximity
 from .db import make_pool, migrate
 from .gtfs import Dataset, load_dataset
 from .proximity import Link, Place
-from .settings import Settings
+from .settings import DEFAULT_BUS_DIR, DEFAULT_GTFS_DIR, Settings
 
 log = logging.getLogger("uvicorn.error")
 
@@ -169,8 +169,6 @@ def run(settings: Settings, subway_dir: Path, bus_dir: Path | None) -> LoadRepor
 
 
 def main() -> None:
-    from .main import DEFAULT_BUS_DIR, DEFAULT_GTFS_DIR
-
     parser = argparse.ArgumentParser(description="Load GTFS feeds into Postgres.")
     parser.add_argument("--subway-dir", type=Path, default=DEFAULT_GTFS_DIR)
     parser.add_argument("--bus-dir", type=Path, default=DEFAULT_BUS_DIR)
