@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.2.4
+Version: 0.2.5
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 The "What changed" section below lists the differences from earlier versions of this document and of the system.
@@ -11,7 +11,12 @@ Sections marked "Proposal" are ideas for later and are not decisions.
 Newest first.
 Each entry covers both this document and the system it describes.
 
-### 0.2.4 - this revision: no duplicate data load (`frontend/src/useTransitData.ts`)
+### 0.2.5 - this revision (documentation only)
+
+- Recorded CARTO's basemap usage terms, checked on 2026-11-16 against CARTO's FAQ (https://docs.carto.com/faqs/carto-basemaps), and added how tile loading works. See the limitations section.
+- Nothing in the system changed.
+
+### 0.2.4 - no duplicate data load (`frontend/src/useTransitData.ts`)
 
 - In development, React runs effects twice on purpose, and the app downloaded all the transit data twice at page load (8 requests instead of 4). It now shares one load, so there are 4 requests in development and in production.
 - Checked while looking into network activity when zooming. Zooming fetches only CARTO basemap tiles (6 to 12 per zoom level, none repeated, cached by the browser for 30 days) and makes no requests to the API.
@@ -779,7 +784,12 @@ These shaped the current design and are worth remembering.
 - **Large GeoJSON.** All lines and stops are sent at once. This is acceptable at 364 KB gzipped for lines and 304 KB for bus stops, but a larger network would need tiling or viewport queries.
 - **Accessibility is partial.** Search, chips and panels have labels and keyboard support, but the map itself is not keyboard-navigable.
 - **The basemap simplification depends on CARTO's layer ids.** If CARTO renames layers, the removed layers would reappear (the map still works), and the id patterns in `basemap.ts` would need updating. The map also waits for one extra small request, the style file, before it appears.
-- **Basemap tiles come from a third party.** Zooming and panning request vector tiles from CARTO's CDN, and the map needs internet access. Tiles are cached by the browser for 30 days.
+- **Basemap tiles come from a third party, with usage terms.** Zooming and panning request vector tiles from CARTO's CDN, so the map needs internet access, and the browser caches tiles for 30 days. According to CARTO's FAQ (checked 2026-11-16):
+  - The free tier is 5 million tile requests a month for non-commercial use and 1 million for commercial use. Above that, commercial use needs a paid plan. CARTO's FAQ lists Basemaps Commercial at $500 a month or $5,000 a year.
+  - Raster basemap tiles stopped being served without an API key on 2026-09-25. This app uses the vector styles, which still load without a key today (tested), but the FAQ says the requirement may extend to vector, and recommends adding a key.
+  - CARTO and OpenStreetMap credit must stay visible on the map. The compact attribution control provides it, so it must not be hidden.
+  - A typical session here makes a few dozen tile requests (6 to 12 per zoom level), so the free limits are far from a concern for personal or development use. A public deployment would need to count them.
+  - If CARTO requires a key for vector tiles, a free key would be added to the style and tile URLs in `basemap.ts`.
 - **Frontend has no automated tests.** UI regressions are caught only by manual checks.
 
 ## 14. Proposal: live updates (not decided)
