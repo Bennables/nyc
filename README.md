@@ -1,32 +1,47 @@
 # nyc-transit
 
-Interactive NYC subway map.
-FastAPI serves the static GTFS feed, and a React + MapLibre frontend renders it.
+Interactive NYC subway and bus map.
+FastAPI serves the data from Postgres, with a Redis response cache, and a React + MapLibre frontend renders it.
 The first iteration uses a pub/sub design for live data, which will later be migrated to Kafka.
 
 ## Layout
 
-- `gtfs_subway/` holds the MTA static GTFS feed.
-  It is gitignored, so drop the feed in this folder or point `GTFS_DIR` at it.
-- `backend/` is the FastAPI app.
-  It loads stops, shapes, routes, trips, stop_times and transfers into memory at startup (about 2 seconds).
+- `gtfs_subway/` and `gtfs_busco/` hold the MTA static GTFS feeds (subway, and MTA Bus Company routes).
+  They are gitignored, so drop the feeds in these folders or point the loader at them.
+- `backend/` is the FastAPI app, the GTFS loader, the SQL migrations and the tests.
 - `frontend/` is the Vite + React + TypeScript app using MapLibre GL.
 
-## API
+## Infrastructure
 
-| Endpoint | Returns |
-| --- | --- |
-| `GET /api/routes` | The 29 routes with colors, names and descriptions |
-| `GET /api/stations` | GeoJSON points for the 496 stations, with the routes serving each |
-| `GET /api/stations/{id}` | One station with its walking transfers to other stations |
-| `GET /api/lines` | GeoJSON route lines, deduplicated and simplified from `shapes.txt` |
+The backend uses two existing Docker containers instead of defining its own.
+
+| Service | Container | Host port | Notes |
+| --- | --- | --- | --- |
+| Postgres 18 | `pg5433` | 5433 | Holds a dedicated `nyc_transit` database and role. Other databases in the container are never touched. |
+| Redis Stack | `redis-stack` | 6380 | Response cache. RedisInsight is on http://localhost:8001. Keys are prefixed `nyc:` because the instance is shared. |
+
+Connection settings live in `backend/.env` (gitignored).
+`backend/.env.example` shows the shape.
+
+## First-time setup
+
+```sh
+docker start pg5433 redis-stack
+
+cd backend
+uv sync
+./scripts/init_db.sh          # creates the nyc_transit role and database, writes .env
+uv run python -m app.loader   # parses the GTFS feeds and loads Postgres (about 4 seconds)
+```
+
+Re-run the loader whenever the feeds change.
+It replaces the data in one transaction and moves the Redis cache to the new dataset version.
 
 ## Run it
 
 ```sh
 # terminal 1
 cd backend
-uv sync
 uv run uvicorn app.main:app --port 8000
 
 # terminal 2
@@ -38,18 +53,57 @@ npm run dev
 Open http://localhost:5173.
 The dev server proxies `/api` to `http://127.0.0.1:8000` (override with `API_TARGET`).
 
+## API
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/routes` | All subway and bus routes with colors, names, groups and descriptions |
+| `GET /api/stations` | GeoJSON points for the subway stations, with the routes serving each |
+| `GET /api/stations/{id}` | One station with its official transfers and nearby bus stops |
+| `GET /api/bus/stops` | GeoJSON points for the bus stops, with the routes serving each |
+| `GET /api/bus/stops/{id}` | One bus stop with nearby stops and subway stations |
+| `GET /api/lines` | GeoJSON route lines, deduplicated and simplified from `shapes.txt` |
+
+`/api/routes`, `/api/stations`, `/api/bus/stops` and `/api/lines` are cached in Redis under `nyc:v{version}:{name}`.
+Keys never expire.
+The loader changes the version after a load, which retires the old entries immediately.
+If Redis is down the API still works and just serves uncached.
+
+## Data model
+
+Tables are in `backend/migrations/0001_init.sql`:
+`route`, `subway_station`, `bus_stop`, the `*_route` join tables, `subway_transfer`, `line` and `proximity_link`.
+`dataset_meta` holds the loaded dataset version.
+Timetable data (`trips`, `stop_times`) is used only while loading, to work out which routes serve each stop, and is not stored.
+
+## Proximity links
+
+The bus feed has no transfers, so connections are derived from coordinates in `backend/app/proximity.py`:
+
+- A link joins two individual places within 150 m, by straight-line distance.
+- A link from A to B exists only if B serves a route that A does not, so links can be one-directional.
+- Bus-to-bus and bus-to-subway links are derived.
+  Subway-to-subway links are not, because the MTA's own `transfers.txt` is authoritative there.
+- Walk time is the distance multiplied by 1.3 (street-grid detour) and divided by 1.2 m/s.
+- There is no cap on links per place.
+  With the current feeds no place has more than 12.
+
 ## Checks
 
 ```sh
-cd backend && uv run pytest && uv run ruff check .
+cd backend && uv run ruff check . && uv run pytest
 cd frontend && npx tsc -b && npm run lint && npm run build
 ```
 
+The backend tests need the containers running and both feeds present.
+They load the real feeds into a throwaway schema and Redis prefix, and drop them afterwards.
+
 ## Data notes
 
-- Stations are the 496 parent stops (`location_type=1`).
-  The 992 N/S platform stops are only used to work out which routes serve each station.
-- `transfers.txt` links stations that are separate stops but walkable.
-  Entries where a stop transfers to itself only encode in-station transfer time and are ignored.
+- Subway stations are the 496 parent stops (`location_type=1`).
+  The N/S platform stops are only used to work out which routes serve each station.
+- Entries in `transfers.txt` where a stop transfers to itself only encode in-station time and are ignored.
 - 6X, 7X and FX are express variants, drawn as diamonds like the MTA does.
+- The bus feed is only the MTA Bus Company (92 routes).
+  The five NYC Transit borough bus feeds are not included, which is why routes like the Q58 are missing.
 - The basemap comes from CARTO's public tiles, so the browser needs internet access.
