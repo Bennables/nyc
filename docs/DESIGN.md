@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.2.1
+Version: 0.2.2
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 The "What changed" section below lists the differences from earlier versions of this document and of the system.
@@ -11,7 +11,14 @@ Sections marked "Proposal" are ideas for later and are not decisions.
 Newest first.
 Each entry covers both this document and the system it describes.
 
-### 0.2.1 - this revision (documentation only)
+### 0.2.2 - this revision (`frontend/src/components/RouteFilter.tsx`)
+
+- The subway routes are now a collapsible group named "Subway", collapsed at start like the nine bus groups, so the whole route list fits in the sidebar without scrolling.
+- Like the bus groups, it opens by itself when one of its routes is highlighted, for example after choosing a route from search.
+- Previously the 29 subway chips were always visible.
+- Document changes: section 9.6, and the sidebar row of the decision log.
+
+### 0.2.1 - documentation only
 
 - Added this section.
 - Corrected an omission: the bus colors had been toned down by 35% since commit `a9bd0ed`, but no earlier version of this document mentioned it. It is now described in sections 9.3 and 9.7.
@@ -621,7 +628,7 @@ Choosing a route highlights it, and choosing a place selects it.
 - A subway station panel lists its official transfers and its nearby bus stops, each with route symbols and walk time.
 - A bus stop panel lists the routes serving it, and its nearby stops and stations.
 - Nearby lists show 6 rows and expand with "Show more".
-- The route list shows the subway routes as a chip grid, and bus routes in nine groups that start collapsed. A group opens by itself when one of its routes is highlighted, so a route chosen from search or a stop panel is never hidden.
+- The route list has ten collapsible groups: Subway and the nine bus groups, all collapsed at start. A group opens by itself when one of its routes is highlighted, so a route chosen from search or a stop panel is never hidden.
 - When exactly one route is highlighted, a card shows its long name and description.
 
 ### 9.7 Visual design
@@ -729,7 +736,7 @@ These shaped the current design and are worth remembering.
 | Duplicate bus stops | The NYC Transit record wins over the Bus Company record, routes are unioned | Bus Company first, prefix ids per feed | Same physical stop, so merge. NYC Transit is the primary source |
 | Shuttle routes | Skipped | Load them | They are placeholders with no trips |
 | Bus route groups | Nine groups, X routes with Brooklyn express | Fewer, coarser groups | Matches how riders think of the routes |
-| Bus groups in the sidebar | Collapsed at start | Expanded | 345 routes would make the sidebar very long |
+| Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2) | Expanded, or subway always visible | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
 | Loader parallelism | One process per bus feed | Single process | The feeds are independent and parsing dominates the load |
 | Link scope | Bus to bus and bus to subway | Bus to subway only, also subway to subway | Subway data is authoritative where it exists |
 | Link radius | 150 m | 250 m, 400 m | Roughly one or two blocks, fewest false links |
