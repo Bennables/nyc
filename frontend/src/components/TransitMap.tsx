@@ -15,6 +15,7 @@ const MAX_BOUNDS: [number, number, number, number] = [-74.6, 40.3, -73.4, 41.1]
 const FONT = ['Montserrat Medium', 'Open Sans Regular', 'Noto Sans Regular']
 const ALL_LINES: ExpressionSpecification = ['has', 'route_id']
 const ROUND = { 'line-cap': 'round', 'line-join': 'round' } as const
+const show = (visible: boolean) => (visible ? 'visible' : 'none') as 'visible' | 'none'
 
 interface Props {
   data: TransitData
@@ -178,93 +179,82 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
     >
       <NavigationControl position="top-right" showCompass={false} />
 
-      {/* Bus lines are drawn first so the subway always sits on top of them. */}
+      {/* Every layer stays mounted and is shown or hidden with `visibility`. Mounting and
+          unmounting layers would re-append them to the top of MapLibre's stack and scramble the
+          drawing order. Bus lines come first so the subway always sits on top of them. */}
       <Source id="lines" type="geojson" data={data.lines}>
-        {layers.bus && filtering && (
-          <Layer
-            id="bus-lines-dim"
-            type="line"
-            layout={ROUND}
-            filter={dimLines('bus')}
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-opacity': 0.12,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 12, 1, 15, 2.5],
-            }}
-          />
-        )}
-        {layers.bus && (
-          <Layer
-            id="bus-lines-casing"
-            type="line"
-            layout={ROUND}
-            filter={activeLines('bus')}
-            paint={{
-              'line-color': colors.busCasing,
-              'line-opacity': filtering ? 1 : 0.85,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 2.8, 15, 5.5],
-            }}
-          />
-        )}
-        {layers.bus && (
-          <Layer
-            id="bus-lines"
-            type="line"
-            layout={ROUND}
-            filter={activeLines('bus')}
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-opacity': filtering ? 1 : 0.8,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 12, 1.4, 15, 3],
-            }}
-          />
-        )}
-        {layers.subway && (
-          <Layer
-            id="lines-casing"
-            type="line"
-            layout={ROUND}
-            filter={activeLines('subway')}
-            paint={{
-              'line-color': colors.casing,
-              'line-opacity': 1,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4.5, 12, 8, 15, 13],
-            }}
-          />
-        )}
-        {layers.subway && filtering && (
-          <Layer
-            id="lines-dim"
-            type="line"
-            beforeId="lines-casing"
-            layout={ROUND}
-            filter={dimLines('subway')}
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-opacity': 0.18,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 12, 2.5, 15, 5],
-            }}
-          />
-        )}
-        {layers.subway && (
-          <Layer
-            id="lines-colored"
-            type="line"
-            layout={ROUND}
-            filter={activeLines('subway')}
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 5, 15, 9],
-            }}
-          />
-        )}
+        <Layer
+          id="bus-lines-dim"
+          type="line"
+          layout={{ ...ROUND, visibility: show(layers.bus && filtering) }}
+          filter={dimLines('bus')}
+          paint={{
+            'line-color': ['get', 'color'],
+            'line-opacity': 0.12,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 12, 1, 15, 2.5],
+          }}
+        />
+        <Layer
+          id="bus-lines-casing"
+          type="line"
+          layout={{ ...ROUND, visibility: show(layers.bus) }}
+          filter={activeLines('bus')}
+          paint={{
+            'line-color': colors.busCasing,
+            'line-opacity': filtering ? 1 : 0.85,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 2.8, 15, 5.5],
+          }}
+        />
+        <Layer
+          id="bus-lines"
+          type="line"
+          layout={{ ...ROUND, visibility: show(layers.bus) }}
+          filter={activeLines('bus')}
+          paint={{
+            'line-color': ['get', 'color'],
+            'line-opacity': filtering ? 1 : 0.8,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 12, 1.4, 15, 3],
+          }}
+        />
+        <Layer
+          id="lines-dim"
+          type="line"
+          layout={{ ...ROUND, visibility: show(layers.subway && filtering) }}
+          filter={dimLines('subway')}
+          paint={{
+            'line-color': ['get', 'color'],
+            'line-opacity': 0.18,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 12, 2.5, 15, 5],
+          }}
+        />
+        <Layer
+          id="lines-casing"
+          type="line"
+          layout={{ ...ROUND, visibility: show(layers.subway) }}
+          filter={activeLines('subway')}
+          paint={{
+            'line-color': colors.casing,
+            'line-opacity': 1,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4.5, 12, 8, 15, 13],
+          }}
+        />
+        <Layer
+          id="lines-colored"
+          type="line"
+          layout={{ ...ROUND, visibility: show(layers.subway) }}
+          filter={activeLines('subway')}
+          paint={{
+            'line-color': ['get', 'color'],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 5, 15, 9],
+          }}
+        />
       </Source>
 
       <Source id="bus-stops" type="geojson" data={data.busStops}>
         <Layer
               id="bus-stops"
               type="circle"
-              layout={{ visibility: layers.bus ? 'visible' : 'none' }}
+              layout={{ visibility: show(layers.bus) }}
                             minzoom={12.5}
               paint={{
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12.5, 1.75, 15, 3.5, 17, 6],
@@ -278,7 +268,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
             <Layer
               id="bus-stop-selected"
               type="circle"
-              layout={{ visibility: layers.bus ? 'visible' : 'none' }}
+              layout={{ visibility: show(layers.bus) }}
                             filter={['==', ['get', 'id'], selection?.mode === 'bus' ? selection.id : '']}
               paint={{
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 8, 15, 14],
@@ -314,7 +304,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
         <Layer
               id="stations"
               type="circle"
-              layout={{ visibility: layers.subway ? 'visible' : 'none' }}
+              layout={{ visibility: show(layers.subway) }}
                             paint={{
                 'circle-radius': [
                   'interpolate', ['linear'], ['zoom'],
@@ -332,7 +322,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
             <Layer
               id="station-selected"
               type="circle"
-              layout={{ visibility: layers.subway ? 'visible' : 'none' }}
+              layout={{ visibility: show(layers.subway) }}
                             filter={['==', ['get', 'id'], selection?.mode === 'subway' ? selection.id : '']}
               paint={{
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 7, 15, 16],
@@ -347,7 +337,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
               type="symbol"
               minzoom={13}
               layout={{
-                visibility: layers.subway ? 'visible' : 'none',
+                visibility: show(layers.subway),
                 'text-field': ['get', 'name'],
                 'text-font': FONT,
                 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 14],

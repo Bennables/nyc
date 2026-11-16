@@ -14,7 +14,10 @@ interface Props {
 const LAYER_LABEL: Record<Mode, string> = { subway: 'Subway', bus: 'Bus' }
 
 export function RouteFilter({ routes, layers, active, onToggleLayer, onToggle, onClear }: Props) {
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
+  // Bus groups start expanded so every route is visible without hunting for it.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(
+    () => new Set(routes.filter((r) => r.mode === 'bus').map((r) => r.group)),
+  )
 
   // Routes arrive ordered (subway first, then bus by borough); keep groups in that order.
   const groups = useMemo(() => {
