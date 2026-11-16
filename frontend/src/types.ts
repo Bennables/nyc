@@ -1,0 +1,60 @@
+import type { FeatureCollection, LineString, Point } from 'geojson'
+
+export type Mode = 'subway' | 'bus'
+
+export interface Route {
+  id: string
+  mode: Mode
+  group: string
+  short_name: string
+  long_name: string
+  description: string
+  color: string
+  text_color: string
+  is_express_variant: boolean
+}
+
+export interface StationProps {
+  id: string
+  name: string
+  route_ids: string[]
+  has_transfers: boolean
+}
+
+export interface BusStopProps {
+  id: string
+  name: string
+  route_ids: string[]
+}
+
+export interface LineProps {
+  route_id: string
+  mode: Mode
+  color: string
+}
+
+export type StationCollection = FeatureCollection<Point, StationProps>
+export type BusStopCollection = FeatureCollection<Point, BusStopProps>
+export type LineCollection = FeatureCollection<LineString, LineProps>
+
+export interface Transfer {
+  station_id: string
+  station_name: string
+  min_transfer_time: number
+  route_ids: string[]
+}
+
+export interface StationDetail {
+  id: string
+  name: string
+  lat: number
+  lon: number
+  route_ids: string[]
+  transfers: Transfer[]
+}
+
+/** What is currently selected on the map. Subway and bus ids are separate id spaces. */
+export interface Selection {
+  mode: Mode
+  id: string
+}
