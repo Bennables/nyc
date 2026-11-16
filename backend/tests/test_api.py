@@ -124,3 +124,18 @@ def test_bus_nearby_only_adds_routes(client):
 def test_unknown_ids_404(client):
     assert client.get("/api/stations/nope").status_code == 404
     assert client.get("/api/bus/stops/nope").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/api/routes", "/api/stations", "/api/bus/stops", "/api/lines"])
+def test_cached_endpoints_revalidate_with_etag(client, path):
+    first = client.get(path)
+    assert first.headers["cache-control"] == "no-cache"
+    etag = first.headers["etag"]
+    again = client.get(path, headers={"If-None-Match": etag})
+    assert again.status_code == 304 and again.content == b""
+    assert client.get(path, headers={"If-None-Match": 'W/"different"'}).status_code == 200
+
+
+def test_detail_endpoints_are_not_cached_by_browsers(client):
+    assert client.get("/api/stations/127").headers["cache-control"] == "no-cache"
+    assert client.get("/api/stations/A55").json()["nearby"]

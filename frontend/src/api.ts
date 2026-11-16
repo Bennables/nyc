@@ -1,7 +1,8 @@
 import type { BusStopCollection, BusStopDetail, LineCollection, Route, StationCollection, StationDetail } from './types'
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(path, { signal })
+  // 'no-cache' makes the browser revalidate instead of trusting an old stored response.
+  const res = await fetch(path, { signal, cache: 'no-cache' })
   if (!res.ok) throw new Error(`${path} failed: ${res.status}`)
   return res.json() as Promise<T>
 }

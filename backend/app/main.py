@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Callable
@@ -17,7 +18,10 @@ from .settings import Settings
 
 log = logging.getLogger("uvicorn.error")
 
-CACHE_CONTROL = "public, max-age=3600"  # static feed, changes ~quarterly
+# Browsers must revalidate on every use. A long max-age would keep serving an old response shape
+# after a deploy (this once left clients with routes missing fields the UI relies on); the ETag
+# keeps revalidation cheap, since an unchanged body answers with a bodyless 304.
+CACHE_CONTROL = "no-cache"
 GEOJSON = "application/geo+json"
 
 
@@ -60,7 +64,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return _dump(build(conn))
 
         body = request.app.state.cache.get_or_build(name, render)
-        return Response(body, media_type=media, headers={"Cache-Control": CACHE_CONTROL})
+        etag = f'W/"{hashlib.sha1(body).hexdigest()[:20]}"'
+        headers = {"Cache-Control": CACHE_CONTROL, "ETag": etag}
+        if etag in (request.headers.get("if-none-match") or ""):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type=media, headers=headers)
 
     @app.get("/api/health")
     def health(request: Request) -> dict[str, str]:
