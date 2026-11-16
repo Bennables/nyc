@@ -6,7 +6,7 @@ The first iteration uses a pub/sub design for live data, which will later be mig
 
 ## Layout
 
-- `gtfs_subway/` and `gtfs_busco/` hold the MTA static GTFS feeds that the loader reads (subway, and MTA Bus Company routes).
+- `gtfs_subway/` and the bus feed folders (`gtfs_bx/`, `gtfs_b/`, `gtfs_m/`, `gtfs_q/`, `gtfs_si/`, `gtfs_busco/`) hold the MTA static GTFS feeds that the loader reads.
   They are gitignored, so download them as described under "Data sources".
 - `backend/` is the FastAPI app, the GTFS loader, the SQL migrations and the tests.
 - `frontend/` is the Vite + React + TypeScript app using MapLibre GL.
@@ -19,11 +19,11 @@ All feeds are free MTA static GTFS schedule files, listed at https://www.mta.inf
 | --- | --- | --- | --- |
 | `gtfs_subway/` | Subway | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Yes |
 | `gtfs_busco/` | MTA Bus Company | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip | Yes |
-| `gtfs_bx/` | Bus, Bronx | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Not yet |
-| `gtfs_b/` | Bus, Brooklyn | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Not yet |
-| `gtfs_m/` | Bus, Manhattan | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Not yet |
-| `gtfs_q/` | Bus, Queens | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Not yet |
-| `gtfs_si/` | Bus, Staten Island | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Not yet |
+| `gtfs_bx/` | Bus, Bronx | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Yes |
+| `gtfs_b/` | Bus, Brooklyn | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Yes |
+| `gtfs_m/` | Bus, Manhattan | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Yes |
+| `gtfs_q/` | Bus, Queens | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Yes |
+| `gtfs_si/` | Bus, Staten Island | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Yes |
 
 To download one feed into its folder, for example the subway:
 
@@ -59,7 +59,7 @@ docker start pg5433 redis-stack
 cd backend
 uv sync
 ./scripts/init_db.sh          # creates the nyc_transit role and database, writes .env
-uv run python -m app.loader   # parses the GTFS feeds and loads Postgres (about 4 seconds)
+uv run python -m app.loader   # parses the GTFS feeds and loads Postgres (about 5 seconds)
 ```
 
 Re-run the loader whenever the feeds change.
@@ -132,6 +132,7 @@ They load the real feeds into a throwaway schema and Redis prefix, and drop them
   The N/S platform stops are only used to work out which routes serve each station.
 - Entries in `transfers.txt` where a stop transfers to itself only encode in-station time and are ignored.
 - 6X, 7X and FX are express variants, drawn as diamonds like the MTA does.
-- The bus feed is only the MTA Bus Company (92 routes).
-  The five NYC Transit borough bus feeds are not included, which is why routes like the Q58 are missing.
+- Bus routes come from the five NYC Transit borough feeds plus the MTA Bus Company feed (345 routes).
+  Where a stop is in several feeds, the NYC Transit record wins and the routes are merged.
+  The 52 shuttle bus placeholder routes (type 711) are skipped.
 - The basemap comes from CARTO's public tiles, so the browser needs internet access.

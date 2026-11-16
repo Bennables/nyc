@@ -1,8 +1,8 @@
 # NYC Transit - Design Document
 
-Version: 0.1.1
-Status: describes the system as built on 2026-11-16 (code at commit `a9bd0ed`).
-Section 3.3 is an analysis of five further bus feeds that are downloaded but not yet loaded.
+Version: 0.2.0
+Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
+Section 4.5 explains the loader's performance.
 Sections marked "Proposal" are ideas for later and are not decisions.
 
 ## 1. Overview
@@ -33,7 +33,7 @@ The project is planned in two phases:
 ## 2. System architecture
 
 ```
-                  GTFS files (gtfs_subway/, gtfs_busco/)
+                  GTFS files (subway + six bus feeds)
                               |
                               v
    python -m app.loader  -->  parse + derive + simplify
@@ -88,11 +88,11 @@ Every download URL below was checked on 2026-11-16 and returned HTTP 200.
 | --- | --- | --- | --- |
 | Subway | `gtfs_subway/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Loaded |
 | MTA Bus Company | `gtfs_busco/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip | Loaded |
-| Bus, Bronx | `gtfs_bx/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Downloaded, analyzed, not loaded |
-| Bus, Brooklyn | `gtfs_b/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Downloaded, analyzed, not loaded |
-| Bus, Manhattan | `gtfs_m/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Downloaded, analyzed, not loaded |
-| Bus, Queens | `gtfs_q/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Downloaded, analyzed, not loaded |
-| Bus, Staten Island | `gtfs_si/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Downloaded, analyzed, not loaded |
+| Bus, Bronx | `gtfs_bx/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Loaded |
+| Bus, Brooklyn | `gtfs_b/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Loaded |
+| Bus, Manhattan | `gtfs_m/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Loaded |
+| Bus, Queens | `gtfs_q/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Loaded |
+| Bus, Staten Island | `gtfs_si/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Loaded |
 
 Also listed on the MTA page and not downloaded:
 
@@ -122,7 +122,7 @@ A folder named `gtfs/` may exist in the repo root.
 At the time of writing it holds Metrolink (Los Angeles) data, which is unrelated and not used.
 Git ignores every `/gtfs*/` folder.
 
-The two loaded feeds differ from each other as follows, and the borough feeds are analyzed in section 3.3.
+The subway feed and the bus feeds differ as follows. The five borough bus feeds were analyzed before they were loaded, and section 3.3 records that analysis and what was decided.
 
 ### 3.1 Differences between the feeds
 
@@ -142,9 +142,9 @@ Not used: `calendar`, `calendar_dates`, `agency` and `feed_info`.
 `stop_times` is read only to learn which routes call at each stop and is not stored.
 This means a route is shown as serving a stop regardless of the day or hour.
 
-### 3.3 Analysis of the borough bus feeds (not yet loaded)
+### 3.3 The borough bus feeds
 
-Analyzed on 2026-11-16.
+Analyzed on 2026-11-16 before loading them. The findings drove the loader's rules in section 4.2.
 All five feeds share the same schedule period, 2026-10-12 to 2027-01-02, the same as the Bus Company feed.
 
 | Feed | Routes with trips | Stops | Trips | Stop times | Raw shape points |
@@ -180,39 +180,45 @@ For comparison, the loaded Bus Company feed has 92 routes, 2,758 stops, 45,424 t
    Every stop has `location_type` 0 and no parent station, like the Bus Company feed.
    The borough feeds add `zone_id` and `stop_url` columns, which are not needed.
 
-#### Projected effect of loading them (simulated, not implemented)
+#### Effect of loading them
 
-| Measure | Now | With all bus feeds |
+| Measure | Bus Company feed only | All bus feeds (actual) |
 | --- | --- | --- |
 | Bus routes | 92 | 345 (253 plus 92) |
 | Total routes | 121 | 374 |
 | Bus stops | 2,758 | 13,465 |
-| Route lines | 421 lines, 55 thousand points | 1,389 bus lines plus 114 subway, about 142 thousand points |
-| `/api/lines` size | 1.3 MB raw, 147 KB gzipped | about 3.4 MB raw |
+| Route lines | 421 lines, 55 thousand points | 1,503 lines (1,389 bus and 114 subway), 142 thousand points |
+| `/api/lines` size | 1.3 MB raw, 147 KB gzipped | 3.3 MB raw, 364 KB gzipped |
 | Proximity links | 3,229 | 26,582 (22,612 bus to bus, 1,985 each way between bus and subway) |
 | Subway stations with a nearby stop | 140 of 496 | 435 of 496 |
 | Most links on one place | 12 | 25 |
 | Places with more than 12 links | 0 | 143 (11 stations and 132 stops) |
-| Stop times to read | 1.6 million | about 7.4 million, so the loader would likely take 10 to 20 seconds (an estimate, not measured) |
+| Database size | 11 MB | 17 MB |
+| Stop times to read | 1.6 million | 8.0 million, loaded in 4.4 seconds (section 4.5) |
 
 The maximum of 25 links keeps the "no cap" decision valid.
 The proximity step itself stays fast at 0.15 seconds.
 
-#### What would need to change to load them
+#### Decisions taken when loading them
 
-- The loader must accept several bus feed folders and merge stops by id, with a rule for which record's name and coordinates win.
-- Routes must come only from routes with trips, and the route group table needs entries for M, S, SIM and X.
-- The route list in the UI would grow to 345 bus routes, so how much of it to show by default needs deciding.
-- The map payload grows about threefold, which is acceptable for now and is the first thing to revisit if more feeds are added.
+- Where a stop appears in several feeds, the NYC Transit borough record sets its name and position, and the MTA Bus Company record is used only for stops the boroughs lack. The routes serving a shared stop are the union across feeds.
+- Routes come only from routes that have trips, which gives 345 bus routes in all.
+- The 52 shuttle placeholder routes (route type 711) are skipped.
+- New route groups: Manhattan local, Staten Island local and Staten Island express. The four X routes join Brooklyn express.
+- All bus route groups start collapsed in the sidebar, because there are 345 routes.
 
 ## 4. Data pipeline (the loader)
 
 Run with `uv run python -m app.loader`.
-A full load takes about 4 seconds.
+A full load of the subway and all six bus feeds takes about 4.5 seconds, and the command prints the time spent in each phase.
+
+In short, the loader is a one-shot job and not part of the running API.
+It reads the GTFS text files, works out what the map needs, and replaces the contents of the Postgres tables.
+The API only ever reads Postgres.
 
 ### 4.1 Steps
 
-1. Parse the subway feed, then the bus feed, into a `Dataset`.
+1. Parse the subway feed, and each bus feed in its own process in parallel, then merge the bus feeds into one `Dataset`.
 2. Derive proximity links from the stations and bus stops (section 5).
 3. Choose a dataset version, which is the current time in milliseconds.
 4. Open one connection, create the schema if a test schema is configured, and apply any new migrations.
@@ -225,17 +231,20 @@ If Redis is unreachable in step 6, the load still succeeds and logs a warning.
 ### 4.2 Parsing rules
 
 - Routes keep their GTFS id. A route is an express variant when its short name is longer than one character and ends in `X` (6X, 7X, FX).
-- Bus routes are grouped by id prefix: `Q` is Queens local, `QM` Queens express, `BX` Bronx local, `BXM` Bronx express, `B` Brooklyn local and `BM` Brooklyn express.
-  Within a group they are ordered by their number, so Q6 sorts before Q10.
-  Bus routes come after all subway routes.
+- Bus routes are grouped by id prefix: `M` Manhattan local, `Q` Queens local, `QM` Queens express, `BX` Bronx local, `BXM` Bronx express, `B` Brooklyn local, `BM` and `X` Brooklyn express, `S` Staten Island local and `SIM` Staten Island express.
+  A route with any other prefix goes into an "Other bus" group listed last, and the loader logs a warning, so a new route family never stops a load.
+  Within a group routes are ordered by their number, so Q6 sorts before Q10. Bus routes come after all subway routes.
+- Bus feeds are parsed independently and merged in the order the folders are given, and the earlier folder wins where they overlap.
+  The default order puts the five NYC Transit borough feeds first and the MTA Bus Company feed last.
+- A bus route is kept only if it has trips in its feed, and routes of type 711 (shuttle buses) are skipped even if they ever gain trips.
+  A stop is kept only if a kept route calls there.
 - Route ids must be unique across feeds. The loader fails if a bus route id equals a subway route id.
-- Routes serving a place come from streaming `stop_times.txt` with plain `csv.reader` and column indexes, which is about twice as fast as `DictReader` on over a million rows.
-  Subway platform stops map to their parent station.
+- Routes serving a place come from `stop_times.txt` (section 4.5). Subway platform stops map to their parent station.
 - Routes with a `+` in the id, such as `Q52+`, are select bus service routes and are parsed like any other.
 
 ### 4.3 Line geometry
 
-`shapes.txt` holds 261 subway and 323 bus shapes with about 290,000 points in total.
+`shapes.txt` holds 261 subway shapes and 1,542 bus shapes, with about 645,000 points in total.
 Each shape is reduced for the map as follows:
 
 1. Sort points by sequence and simplify with Ramer-Douglas-Peucker at 1.5e-5 degrees (about 1.7 m).
@@ -244,12 +253,44 @@ Each shape is reduced for the map as follows:
 3. Drop duplicates per route, treating a shape and its reverse as the same line.
    The N and S directions of a subway route share one geometry, so this halves the output.
 
-The result is 421 lines with about 55,000 points: 114 subway lines and 307 bus lines.
+The result is 1,503 lines with about 142,000 points: 114 subway lines and 1,389 bus lines.
 
 ### 4.4 Bus stop names
 
 `pretty_stop_name` converts `GRAND CONCOURSE/E 161 ST` to `Grand Concourse/E 161 St`.
 It keeps a small set of acronyms in upper case (JFK, LGA, LIC and similar) and lower-cases ordinals (`1ST` becomes `1st`).
+
+### 4.5 Performance
+
+With all six bus feeds the loader reads about 8 million rows of `stop_times.txt` (about 500 MB) to learn which routes call at each stop.
+The answer is tiny (about 13,500 stops with a handful of routes each), because every route repeats the same stops on thousands of trips, so almost all of that work is repetition.
+It was the slowest part of the loader and nearly all of the time.
+
+Measured on this machine, which varies a lot between runs (see "Things to know"):
+
+| Step | Before | After |
+| --- | --- | --- |
+| Scanning `stop_times.txt` of the six bus feeds | 10.7 s (csv module, first profile) | 2.7 s (bytes split, repeated runs; 5.9 s on a cold first run) |
+| Largest feed alone (2.4 million rows) | 2.1 to 4.1 s | 0.86 s, repeated four times |
+| Whole parse step, one process | about 14 s | 6.8 to 8.7 s |
+| Whole parse step, one process per feed | not available | 3.2 to 4.0 s (7.2 s on a cold first run) |
+| Real load, all phases | not measured before | 4.4 s: parse 3.6, links 0.2, Postgres 0.6 |
+
+The scan was about three quarters of the time before and is about a third of it now.
+Reading the other files (`trips.txt`, `shapes.txt`) and simplifying shapes was never the bottleneck and is unchanged.
+
+What changed:
+
+- **Bytes instead of the csv module.** Lines are split on commas without decoding them. One scan per file first confirms there are no quoted fields, and if there are, that file falls back to the csv module.
+- **Almost no work per row.** A trip's rows are contiguous, so its route is looked up once per trip and its stops are gathered in a list and added to the route's set in one call.
+- **Mapping afterwards.** "Route to stops" is inverted to "stop to routes" once, on distinct pairs, so the platform-to-station lookup is not repeated for every row.
+- **One process per feed.** The six bus feeds are independent, so they are parsed in parallel and merged afterwards in a fixed order, which keeps the result identical to a serial load (a test checks this).
+
+Things to know:
+
+- A caller using the loader from its own script on macOS must guard it with `if __name__ == "__main__":`, because worker processes re-import the main module.
+- Timing varies a lot with the machine. During this work a macOS storage scan was using most of a CPU core, which made the same step take two to five times longer. Use the per-phase timings the loader prints to see where time goes.
+- Shape simplification (2 to 3 s across the feeds) is now the next largest cost. It is pure Python and runs inside each feed's process, so it is already parallel.
 
 ## 5. Proximity links
 
@@ -277,24 +318,26 @@ Walk time uses the same unit (seconds) as the MTA's `min_transfer_time`, so the 
 
 Places are bucketed into a grid of 0.002 degree cells, which is at least 150 m wide in both axes at New York's latitude.
 For each place, only the 3 by 3 block of cells around it is examined, so the cost is close to linear in the number of places.
-Computing all links for 3,254 places takes about 20 ms.
+Computing all links for about 14,000 places takes about 0.2 seconds.
 
 ### 5.3 Results on the current feeds
 
 | Measure | Value |
 | --- | --- |
-| Links stored | 3,229 |
-| Bus to bus | 2,483 |
-| Bus to subway | 373 |
-| Subway to bus | 373 |
-| Stations with at least one link | 140 of 496 |
-| Bus stops with at least one link | 1,031 of 2,758 |
-| Median links per linked place | 2 |
-| Maximum links for one place | 12 |
-| Walk time range | 1 to 162 seconds |
+| Links stored | 26,582 |
+| Bus to bus | 22,612 |
+| Bus to subway | 1,985 |
+| Subway to bus | 1,985 |
+| Stations with at least one link | 435 of 496 |
+| Bus stops with at least one link | 7,288 of 13,465 |
+| Median links per linked place | 4 for stations, 2 for stops |
+| Maximum links for one place | 25 |
+| Places with more than 12 links | 143 (11 stations and 132 stops) |
+| Walk time range | 0 to 162 seconds |
 
-The maximum of 12 is why no cap was needed.
-Re-check this if the borough bus feeds are added, because density will be much higher.
+The busiest place has 25 links, so no cap is needed and the panels stay readable thanks to "Show more".
+With the Bus Company feed alone the maximum was 12 and 3,229 links existed.
+Re-check this if more feeds are added.
 
 ## 6. Data model
 
@@ -329,7 +372,7 @@ They let one query resolve the target of a link or list the routes of any place 
 - `proximity_link` cannot use a foreign key because its endpoints live in two tables. The loader checks that every endpoint exists and aborts otherwise.
 - Coordinates are plain `double precision`. PostGIS was considered and rejected for now (section 12).
 - Line geometry is JSONB because the API returns it unchanged as GeoJSON and nothing queries inside it.
-- The loaded database is about 11 MB.
+- The loaded database is about 17 MB.
 
 ### 6.4 Migrations
 
@@ -381,10 +424,10 @@ Payload sizes for the current data:
 
 | Endpoint | Raw | Gzipped |
 | --- | --- | --- |
-| `/api/routes` | 34 KB | 5 KB |
+| `/api/routes` | 91 KB | 11 KB |
 | `/api/stations` | 93 KB | 12 KB |
-| `/api/bus/stops` | 500 KB | 61 KB |
-| `/api/lines` | 1.3 MB | 147 KB |
+| `/api/bus/stops` | 2.3 MB | 304 KB |
+| `/api/lines` | 3.3 MB | 364 KB |
 
 Responses are gzip-compressed by middleware.
 
@@ -507,7 +550,7 @@ Choosing a route highlights it, and choosing a place selects it.
 - A subway station panel lists its official transfers and its nearby bus stops, each with route symbols and walk time.
 - A bus stop panel lists the routes serving it, and its nearby stops and stations.
 - Nearby lists show 6 rows and expand with "Show more".
-- The route list shows the subway routes as a chip grid, and bus routes in six groups that start expanded.
+- The route list shows the subway routes as a chip grid, and bus routes in nine groups that start collapsed. A group opens by itself when one of its routes is highlighted, so a route chosen from search or a stop panel is never hidden.
 - When exactly one route is highlighted, a card shows its long name and description.
 
 ### 9.7 Visual design
@@ -553,8 +596,8 @@ The application connects as `nyc_transit` only.
 | `CACHE_PREFIX` | env | Redis key prefix. Default `nyc` |
 | `API_TARGET` | frontend env | Backend URL for the dev proxy |
 
-The loader reads the feed folders from the repo root by default and accepts `--subway-dir` and `--bus-dir`.
-If the bus folder is missing, it loads the subway only.
+The loader reads the feed folders from the repo root by default and accepts `--subway-dir`, a repeatable `--bus-dir` (earlier folders win where feeds overlap) and `--workers`.
+Bus folders that do not exist are skipped with a message, and with none present it loads the subway only.
 
 ### 10.4 Running
 
@@ -563,7 +606,7 @@ In short: start the containers, run `init_db.sh` once, run the loader, then star
 
 ## 11. Testing and quality
 
-### 11.1 Backend (42 tests, about 35 seconds)
+### 11.1 Backend (63 tests, about 22 seconds)
 
 | Area | What is covered |
 | --- | --- |
@@ -571,7 +614,8 @@ In short: start the containers, run `init_db.sh` once, run the loader, then star
 | Geometry and names | Simplification, reversal-independent identity, stop name cleanup |
 | API | Route counts and ordering, bus grouping, GeoJSON validity, official transfer symmetry, nearby links round trip, 404s |
 | HTTP caching | `no-cache` and ETag, 304 on match, 200 on mismatch |
-| Loader | Subway-only load, idempotent reload with a higher version, refusing to start on an empty database |
+| Loader | Subway-only load, idempotent reload with a higher version and per-phase timings, refusing to start on an empty database |
+| Bus feed merging (synthetic feeds) | Shuttles and routes without trips skipped, first feed wins on shared stops with routes unioned, same trip ids in two feeds do not mix, grouping and natural ordering, unknown prefix handling, plain, CRLF and quoted `stop_times` give the same answer, unknown trips are an error, route id clash with the subway, parallel equals serial |
 | Redis | Versioned keys, a hit really comes from Redis, eviction rebuild, stale key removal on reload, API works with Redis down |
 
 Integration tests load the real feeds into a throwaway schema with its own Redis prefix, then drop both.
@@ -610,6 +654,11 @@ These shaped the current design and are worth remembering.
 | Runtime data source | Query Postgres per request | Load into memory at startup | Postgres is the source of truth, and startup is instant |
 | Stored data | Everything the map needs, not timetables | Full `stop_times`, raw GTFS mirror | Keeps the database small. Revisit for the live phase |
 | Python DB layer | psycopg 3 with SQL migrations | SQLAlchemy and Alembic, asyncpg | Explicit SQL and no ORM. Endpoints stay synchronous |
+| Duplicate bus stops | The NYC Transit record wins over the Bus Company record, routes are unioned | Bus Company first, prefix ids per feed | Same physical stop, so merge. NYC Transit is the primary source |
+| Shuttle routes | Skipped | Load them | They are placeholders with no trips |
+| Bus route groups | Nine groups, X routes with Brooklyn express | Fewer, coarser groups | Matches how riders think of the routes |
+| Bus groups in the sidebar | Collapsed at start | Expanded | 345 routes would make the sidebar very long |
+| Loader parallelism | One process per bus feed | Single process | The feeds are independent and parsing dominates the load |
 | Link scope | Bus to bus and bus to subway | Bus to subway only, also subway to subway | Subway data is authoritative where it exists |
 | Link radius | 150 m | 250 m, 400 m | Roughly one or two blocks, fewest false links |
 | Walk time | Distance x 1.3 / 1.2 m/s | Straight-line at 1.4 m/s, distance only | Approximates street detours |
@@ -621,17 +670,17 @@ These shaped the current design and are worth remembering.
 ## 13. Known limitations and risks
 
 - **No live data.** The map shows schedules only, and nothing updates while open.
-- **Partial bus coverage.** Only the MTA Bus Company routes are loaded (92 of about 345 bus routes). The five borough feeds that fill the gap are downloaded and analyzed in section 3.3 but not loaded.
+- **Bus coverage depends on the feeds loaded.** All five NYC Transit borough feeds and the MTA Bus Company feed are loaded. Long Island Rail Road, Metro-North and the supplemented subway feed are not.
 - **Schedule ignored.** Routes appear at stops regardless of time of day, and routes that run only in rush hour or only on weekends are not distinguished.
 - **Straight-line links.** Walk times ignore streets, rivers, rail yards and one-way barriers. Two stops 100 m apart across a highway still link.
 - **Duplicate-looking results.** Many bus stops share a name (one per direction), so search can show near-identical rows.
 - **Shared infrastructure.** Postgres and Redis serve other projects too. A stopped Docker daemon, a removed Redis container or a volume cleanup affects this project.
 - **Redis is ephemeral.** `redis-stack` has no volume. That is fine for a cache but would not be for stored messages.
 - **Feeds are not in git.** A fresh clone cannot run until the two feed folders are supplied, and there is no download script.
-- **Feeds expire.** The bus feed is valid only to 2027-01-02, so reload with a current export after that.
+- **Feeds expire.** The bus feeds are valid only to 2027-01-02 and the subway feed to 2027-05-15, so reload with current exports after that. The MTA replaces the bus files about four times a year.
 - **Bundle size.** The frontend ships about 1.35 MB of JavaScript with no splitting.
 - **Development setup only.** There is no authentication, rate limiting, CORS policy (the dev proxy avoids needing one), container image, CI or monitoring.
-- **Large GeoJSON.** All lines and stops are sent at once. This is fine at 147 KB gzipped but will not scale to the borough feeds without tiling or viewport queries.
+- **Large GeoJSON.** All lines and stops are sent at once. This is acceptable at 364 KB gzipped for lines and 304 KB for bus stops, but a larger network would need tiling or viewport queries.
 - **Accessibility is partial.** Search, chips and panels have labels and keyboard support, but the map itself is not keyboard-navigable.
 - **Frontend has no automated tests.** UI regressions are caught only by manual checks.
 
@@ -675,5 +724,6 @@ That would settle the message shape and the browser delivery mechanism, which ar
 ├── frontend/
 │   └── src/                   React app, components and map
 ├── gtfs_subway/               git-ignored feed
-└── gtfs_busco/                git-ignored feed
+├── gtfs_busco/                git-ignored feed (MTA Bus Company)
+└── gtfs_bx, gtfs_b, gtfs_m, gtfs_q, gtfs_si   git-ignored borough bus feeds
 ```
