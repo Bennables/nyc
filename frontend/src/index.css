@@ -33,6 +33,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .app { position: relative; height: 100%; overflow: hidden; }
+.map-loading { position: absolute; inset: 0; background: var(--bg); }
 
 .sidebar {
   position: absolute; z-index: 5; top: 12px; left: 12px; max-height: calc(100% - 24px); width: 360px;

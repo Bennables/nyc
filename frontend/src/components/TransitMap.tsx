@@ -5,7 +5,8 @@ import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
-import { BASEMAP, MAP_COLORS, useSystemTheme } from '../theme'
+import { useBasemapStyle } from '../basemap'
+import { MAP_COLORS, useSystemTheme } from '../theme'
 import type { BusStopProps, Mode, PlaceDetail, Selection, StationProps } from '../types'
 import type { TransitData } from '../useTransitData'
 import { Bullet } from './Bullet'
@@ -42,6 +43,7 @@ const modeIs = (mode: Mode): ExpressionSpecification => ['==', ['get', 'mode'], 
 export function TransitMap({ data, layers, activeRoutes, selection, detail, onSelect }: Props) {
   const mapRef = useRef<MapRef>(null)
   const theme = useSystemTheme()
+  const basemap = useBasemapStyle(theme)
   const colors = MAP_COLORS[theme]
   const [hover, setHover] = useState<Hover | null>(null)
   const hadFilter = useRef(false)
@@ -162,13 +164,16 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
 
   const hoverIsSelected = hover && selection?.mode === hover.mode && selection.id === hover.id
 
+  // Wait for the simplified basemap so the map never flashes the full-detail one first.
+  if (!basemap) return <div className="map-loading" aria-hidden />
+
   return (
     <MapGL
       ref={mapRef}
       initialViewState={NYC_CENTER}
       maxBounds={MAX_BOUNDS}
       minZoom={9}
-      mapStyle={BASEMAP[theme]}
+      mapStyle={basemap}
       interactiveLayerIds={interactiveLayerIds}
       onClick={handleClick}
       onMouseMove={handleMove}
