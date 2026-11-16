@@ -14,8 +14,8 @@ interface Props {
 const LAYER_LABEL: Record<Mode, string> = { subway: 'Subway', bus: 'Bus' }
 
 export function RouteFilter({ routes, layers, active, onToggleLayer, onToggle, onClear }: Props) {
-  // Bus groups start collapsed: there are hundreds of bus routes. A group holding a highlighted
-  // route still shows open, so a route chosen from search or a stop panel is never hidden.
+  // Every group, subway included, starts collapsed to keep the sidebar short. A group holding a
+  // highlighted route still shows open, so a route chosen from search or a stop panel is never hidden.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
 
   // Routes arrive ordered (subway first, then bus by borough); keep groups in that order.
@@ -78,13 +78,6 @@ export function RouteFilter({ routes, layers, active, onToggleLayer, onToggle, o
         {groups
           .filter(([, rs]) => layers[rs[0].mode])
           .map(([group, rs]) => {
-            if (rs[0].mode === 'subway') {
-              return (
-                <div key={group} className="route-grid">
-                  {rs.map(chip)}
-                </div>
-              )
-            }
             const hasActive = rs.some((r) => active.has(r.id))
             return (
               <details

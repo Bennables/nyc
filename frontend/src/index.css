@@ -94,6 +94,7 @@ h3 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .route-chip.is-on { border-color: var(--text); }
 .route-chip.is-off { opacity: 0.4; }
 .route-group { border-top: 1px solid var(--border); padding-top: 8px; }
+.section-head + .route-group { border-top: 0; padding-top: 0; }
 .route-group summary { cursor: pointer; font-weight: 600; padding: 2px 0 8px; list-style-position: inside; }
 .layer-toggles { display: flex; gap: 8px; }
 .layer-toggle {
