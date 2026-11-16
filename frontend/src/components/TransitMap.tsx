@@ -189,14 +189,27 @@ export function TransitMap({ data, layers, activeRoutes, selection, stationDetai
         )}
         {layers.bus && (
           <Layer
+            id="bus-lines-casing"
+            type="line"
+            layout={ROUND}
+            filter={activeLines('bus')}
+            paint={{
+              'line-color': colors.busCasing,
+              'line-opacity': filtering ? 1 : 0.85,
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 2.8, 15, 5.5],
+            }}
+          />
+        )}
+        {layers.bus && (
+          <Layer
             id="bus-lines"
             type="line"
             layout={ROUND}
             filter={activeLines('bus')}
             paint={{
               'line-color': ['get', 'color'],
-              'line-opacity': filtering ? 0.95 : 0.42,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 12, 1.5, 15, 3.5],
+              'line-opacity': filtering ? 1 : 0.8,
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 12, 1.4, 15, 3],
             }}
           />
         )}
@@ -208,8 +221,8 @@ export function TransitMap({ data, layers, activeRoutes, selection, stationDetai
             filter={activeLines('subway')}
             paint={{
               'line-color': colors.casing,
-              'line-opacity': 0.9,
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 3, 12, 6, 15, 11],
+              'line-opacity': 1,
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4.5, 12, 8, 15, 13],
             }}
           />
         )}
@@ -235,7 +248,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, stationDetai
             filter={activeLines('subway')}
             paint={{
               'line-color': ['get', 'color'],
-              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 12, 3.5, 15, 7],
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 5, 15, 9],
             }}
           />
         )}
