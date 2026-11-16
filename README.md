@@ -6,10 +6,38 @@ The first iteration uses a pub/sub design for live data, which will later be mig
 
 ## Layout
 
-- `gtfs_subway/` and `gtfs_busco/` hold the MTA static GTFS feeds (subway, and MTA Bus Company routes).
-  They are gitignored, so drop the feeds in these folders or point the loader at them.
+- `gtfs_subway/` and `gtfs_busco/` hold the MTA static GTFS feeds that the loader reads (subway, and MTA Bus Company routes).
+  They are gitignored, so download them as described under "Data sources".
 - `backend/` is the FastAPI app, the GTFS loader, the SQL migrations and the tests.
 - `frontend/` is the Vite + React + TypeScript app using MapLibre GL.
+
+## Data sources
+
+All feeds are free MTA static GTFS schedule files, listed at https://www.mta.info/developers.
+
+| Folder | Feed | Download | Loaded |
+| --- | --- | --- | --- |
+| `gtfs_subway/` | Subway | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Yes |
+| `gtfs_busco/` | MTA Bus Company | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip | Yes |
+| `gtfs_bx/` | Bus, Bronx | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Not yet |
+| `gtfs_b/` | Bus, Brooklyn | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Not yet |
+| `gtfs_m/` | Bus, Manhattan | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Not yet |
+| `gtfs_q/` | Bus, Queens | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Not yet |
+| `gtfs_si/` | Bus, Staten Island | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Not yet |
+
+To download one feed into its folder, for example the subway:
+
+```sh
+curl -LO https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip
+unzip -q gtfs_subway.zip -d gtfs_subway && rm gtfs_subway.zip
+```
+
+The bus data is split across six files, by borough with some exceptions.
+The MTA Bus Company file holds B100, B103, Bx23, the BxM routes and various Queens routes.
+The borough files list the same 307 routes but only carry trips for their own routes, so all five are needed for full coverage.
+The MTA updates the bus files about four times a year, and each file holds only the current quarter.
+The MTA also publishes supplemented subway, Long Island Rail Road and Metro-North feeds, which are not used here.
+See `docs/DESIGN.md` section 3 for the details, the full URL list and an analysis of the borough feeds.
 
 ## Infrastructure
 

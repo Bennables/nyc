@@ -1,7 +1,8 @@
 # NYC Transit - Design Document
 
-Version: 0.1.0
-Status: describes the system as built on 2026-11-16 (commit `9647e40`).
+Version: 0.1.1
+Status: describes the system as built on 2026-11-16 (code at commit `a9bd0ed`).
+Section 3.3 is an analysis of five further bus feeds that are downloaded but not yet loaded.
 Sections marked "Proposal" are ideas for later and are not decisions.
 
 ## 1. Overview
@@ -77,15 +78,51 @@ Postgres and Redis are existing Docker containers that this project shares with 
 
 ## 3. Data sources
 
-Both feeds are MTA GTFS static schedule exports, kept in git-ignored folders at the repo root.
+All feeds are free MTA static GTFS schedule files, listed on the MTA developer page at https://www.mta.info/developers.
+They are kept in git-ignored folders at the repo root.
+Every download URL below was checked on 2026-11-16 and returned HTTP 200.
 
-| Feed | Folder | Agency | Notes |
+### 3.0 Sources
+
+| Feed | Folder | Download | Status |
 | --- | --- | --- | --- |
-| Subway | `gtfs_subway/` | MTA New York City Transit | 29 routes, 496 stations, feed valid 2026-11-01 to 2027-05-15 |
-| Bus | `gtfs_busco/` | MTA Bus Company | 92 routes, 2,758 stops, feed valid 2026-10-12 to 2027-01-02 |
+| Subway | `gtfs_subway/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Loaded |
+| MTA Bus Company | `gtfs_busco/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip | Loaded |
+| Bus, Bronx | `gtfs_bx/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Downloaded, analyzed, not loaded |
+| Bus, Brooklyn | `gtfs_b/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Downloaded, analyzed, not loaded |
+| Bus, Manhattan | `gtfs_m/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Downloaded, analyzed, not loaded |
+| Bus, Queens | `gtfs_q/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Downloaded, analyzed, not loaded |
+| Bus, Staten Island | `gtfs_si/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Downloaded, analyzed, not loaded |
 
-The bus feed covers only the MTA Bus Company (Queens, Bronx and Brooklyn routes plus express routes to Manhattan).
-The five NYC Transit borough bus feeds are not loaded, so many familiar routes, such as the Q58, are absent.
+Also listed on the MTA page and not downloaded:
+
+| Feed | Download | Notes |
+| --- | --- | --- |
+| Subway, supplemented | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_supplemented.zip | Adds most service changes for the next seven days and is updated hourly |
+| Long Island Rail Road | https://rrgtfsfeeds.s3.amazonaws.com/gtfslirr.zip | Commuter rail |
+| Metro-North Railroad | https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip | Commuter rail. The Port Jervis and Pascack Valley lines are in NJ TRANSIT's feed instead |
+
+How the MTA describes the bus files (from the developer page):
+
+- The bus GTFS is updated about four times a year, to match the quarterly bus schedule changes.
+- Temporary service changes and detours are generally not included.
+- Each file holds only the current quarterly schedule.
+- The data is split into six files, generally by borough, with exceptions:
+  - Bronx includes M100 and does not include Bx23 or BxM routes.
+  - Brooklyn includes some Queens local routes and does not include B100, B103 or BM routes.
+  - Manhattan does not include M100.
+  - Queens includes most Queens local routes plus QM63, QM64 and QM68.
+  - Staten Island includes all Staten Island routes.
+  - MTA Bus Company includes B100, B103, Bx23, the BxM routes and various Queens routes.
+
+Terms: the MTA page states that the data feeds are free to use.
+It also says that using MTA logos, maps, symbols or other intellectual property requires a license, and that realtime feeds have their own terms and conditions.
+
+A folder named `gtfs/` may exist in the repo root.
+At the time of writing it holds Metrolink (Los Angeles) data, which is unrelated and not used.
+Git ignores every `/gtfs*/` folder.
+
+The two loaded feeds differ from each other as follows, and the borough feeds are analyzed in section 3.3.
 
 ### 3.1 Differences between the feeds
 
@@ -104,6 +141,69 @@ Used: `routes`, `stops`, `trips`, `stop_times`, `shapes` and `transfers` (subway
 Not used: `calendar`, `calendar_dates`, `agency` and `feed_info`.
 `stop_times` is read only to learn which routes call at each stop and is not stored.
 This means a route is shown as serving a stop regardless of the day or hour.
+
+### 3.3 Analysis of the borough bus feeds (not yet loaded)
+
+Analyzed on 2026-11-16.
+All five feeds share the same schedule period, 2026-10-12 to 2027-01-02, the same as the Bus Company feed.
+
+| Feed | Routes with trips | Stops | Trips | Stop times | Raw shape points |
+| --- | --- | --- | --- | --- | --- |
+| Bronx | 46 | 1,890 | 41,156 | 1,160,917 | 48,972 |
+| Brooklyn | 68 | 4,575 | 58,357 | 2,399,470 | 82,799 |
+| Manhattan | 41 | 1,823 | 37,872 | 1,174,640 | 33,865 |
+| Queens | 40 | 1,422 | 31,199 | 817,866 | 47,555 |
+| Staten Island | 58 | 1,965 | 16,524 | 805,448 | 140,502 |
+| Total | 253 | 11,496 unique | 185,108 | 6,358,341 | 353,693 |
+
+For comparison, the loaded Bus Company feed has 92 routes, 2,758 stops, 45,424 trips and 1,077,998 stop times.
+
+#### Findings
+
+1. **Every file lists the same 307 routes.** `routes.txt` is byte-identical in all five feeds, and only the trips differ.
+   Each feed has trips for only its own routes (40 to 68 of the 307), and no route has trips in more than one feed.
+   Loading must therefore take only routes that have trips, which gives 253 routes.
+2. **52 routes are placeholders.** They have route type 711 (shuttle bus, such as the "L Shuttle Bus") and none has any trips.
+   All 253 routes with trips are ordinary buses (route type 3).
+3. **Route ids do not clash with anything loaded.** There is no overlap with the subway or Bus Company feeds, so the existing check that route ids are unique across feeds would pass.
+4. **The loader cannot read most of these routes today.** It knows only the prefixes Q, QM, BX, BXM, B and BM, and it raises an error on any other.
+   104 of the 253 routes use prefixes it does not know: M (42, Manhattan), S (31, Staten Island local), SIM (27, Staten Island express) and X (4, Brooklyn express).
+   Seventeen route ids end in `+` (select bus service, for example `B44+`), which the id pattern already tolerates.
+5. **Stop ids are one shared scheme across all MTA bus feeds.**
+   - 170 stop ids appear in more than one borough feed, and the records are identical (zero metres apart).
+   - 789 stop ids appear in both a borough feed and the Bus Company feed.
+     These are the same physical stops: the two records are 13 m apart at the median and 148 m at most, with names formatted slightly differently (`E 23 ST / 1 AV` against `E 23 ST/1 AV`).
+   - Stop ids should therefore be merged, not prefixed by feed, and the routes serving a shared stop should be the union across feeds.
+     Where the records differ, one source has to be chosen for the name and coordinates.
+   - The merged total is 13,465 bus stops (11,496 from the boroughs plus 1,969 only in the Bus Company feed), and every one is served by at least one route.
+6. **Data is otherwise clean.** There are no duplicate stop ids, no missing coordinates, no trips without shapes, no stop times pointing at unknown stops and no unused stops.
+   Every stop has `location_type` 0 and no parent station, like the Bus Company feed.
+   The borough feeds add `zone_id` and `stop_url` columns, which are not needed.
+
+#### Projected effect of loading them (simulated, not implemented)
+
+| Measure | Now | With all bus feeds |
+| --- | --- | --- |
+| Bus routes | 92 | 345 (253 plus 92) |
+| Total routes | 121 | 374 |
+| Bus stops | 2,758 | 13,465 |
+| Route lines | 421 lines, 55 thousand points | 1,389 bus lines plus 114 subway, about 142 thousand points |
+| `/api/lines` size | 1.3 MB raw, 147 KB gzipped | about 3.4 MB raw |
+| Proximity links | 3,229 | 26,582 (22,612 bus to bus, 1,985 each way between bus and subway) |
+| Subway stations with a nearby stop | 140 of 496 | 435 of 496 |
+| Most links on one place | 12 | 25 |
+| Places with more than 12 links | 0 | 143 (11 stations and 132 stops) |
+| Stop times to read | 1.6 million | about 7.4 million, so the loader would likely take 10 to 20 seconds (an estimate, not measured) |
+
+The maximum of 25 links keeps the "no cap" decision valid.
+The proximity step itself stays fast at 0.15 seconds.
+
+#### What would need to change to load them
+
+- The loader must accept several bus feed folders and merge stops by id, with a rule for which record's name and coordinates win.
+- Routes must come only from routes with trips, and the route group table needs entries for M, S, SIM and X.
+- The route list in the UI would grow to 345 bus routes, so how much of it to show by default needs deciding.
+- The map payload grows about threefold, which is acceptable for now and is the first thing to revisit if more feeds are added.
 
 ## 4. Data pipeline (the loader)
 
@@ -521,7 +621,7 @@ These shaped the current design and are worth remembering.
 ## 13. Known limitations and risks
 
 - **No live data.** The map shows schedules only, and nothing updates while open.
-- **Partial bus coverage.** Only MTA Bus Company routes are loaded.
+- **Partial bus coverage.** Only the MTA Bus Company routes are loaded (92 of about 345 bus routes). The five borough feeds that fill the gap are downloaded and analyzed in section 3.3 but not loaded.
 - **Schedule ignored.** Routes appear at stops regardless of time of day, and routes that run only in rush hour or only on weekends are not distinguished.
 - **Straight-line links.** Walk times ignore streets, rivers, rail yards and one-way barriers. Two stops 100 m apart across a highway still link.
 - **Duplicate-looking results.** Many bus stops share a name (one per direction), so search can show near-identical rows.
