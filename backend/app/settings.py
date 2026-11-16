@@ -9,7 +9,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 DEFAULT_GTFS_DIR = REPO_ROOT / "gtfs_subway"
-DEFAULT_BUS_DIR = REPO_ROOT / "gtfs_busco"
+# Bus feeds in priority order: where a stop appears in several, the earliest folder's name and
+# position win. The NYC Transit borough feeds come first, the MTA Bus Company feed last.
+DEFAULT_BUS_DIRS = tuple(
+    REPO_ROOT / name for name in ("gtfs_bx", "gtfs_b", "gtfs_m", "gtfs_q", "gtfs_si", "gtfs_busco")
+)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 

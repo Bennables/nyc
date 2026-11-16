@@ -15,7 +15,7 @@ import redis
 from pydantic import ValidationError
 
 from app import loader
-from app.settings import DEFAULT_BUS_DIR, DEFAULT_GTFS_DIR, Settings
+from app.settings import DEFAULT_BUS_DIRS, DEFAULT_GTFS_DIR, Settings
 
 
 def _base_settings() -> Settings:
@@ -35,9 +35,10 @@ def base_settings() -> Settings:
 
 @pytest.fixture(scope="session")
 def feeds_present() -> bool:
+    """Whether the subway feed exists (skips otherwise). True also when every bus feed exists."""
     if not (DEFAULT_GTFS_DIR / "stops.txt").is_file():
         pytest.skip("gtfs_subway/ feed not present")
-    return (DEFAULT_BUS_DIR / "stops.txt").is_file()
+    return all((d / "stops.txt").is_file() for d in DEFAULT_BUS_DIRS)
 
 
 def new_settings(base: Settings, tag: str) -> Settings:
@@ -64,9 +65,11 @@ def cleanup(settings: Settings) -> None:
 def loaded_settings(base_settings, feeds_present):
     """Settings pointing at a schema holding the full subway + bus dataset."""
     if not feeds_present:
-        pytest.skip("gtfs_busco/ feed not present")
+        pytest.skip(
+            "not all bus feeds (gtfs_bx, gtfs_b, gtfs_m, gtfs_q, gtfs_si, gtfs_busco) present"
+        )
     settings = new_settings(base_settings, "full")
-    loader.run(settings, DEFAULT_GTFS_DIR, DEFAULT_BUS_DIR)
+    loader.run(settings, DEFAULT_GTFS_DIR, DEFAULT_BUS_DIRS)
     yield settings
     cleanup(settings)
 

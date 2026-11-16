@@ -18,7 +18,8 @@ def test_routes(client):
     routes = client.get("/api/routes").json()
     subway = [r for r in routes if r["mode"] == "subway"]
     bus = [r for r in routes if r["mode"] == "bus"]
-    assert (len(subway), len(bus)) == (29, 92)
+    assert len(subway) == 29
+    assert len(bus) > 300  # the five borough feeds plus the MTA Bus Company feed
     assert [r["id"] for r in routes][:3] == ["A", "C", "E"]
     assert {r["id"] for r in routes if r["is_express_variant"]} == {"FX", "6X", "7X"}
     assert all(r["color"].startswith("#") for r in routes)
@@ -31,11 +32,14 @@ def test_bus_routes_grouped_and_ordered(client):
     bus = [r for r in client.get("/api/routes").json() if r["mode"] == "bus"]
     groups = list(dict.fromkeys(r["group"] for r in bus))
     assert groups == [
-        "Queens local", "Queens express", "Bronx local", "Bronx express",
-        "Brooklyn local", "Brooklyn express",
+        "Manhattan local", "Queens local", "Queens express", "Bronx local", "Bronx express",
+        "Brooklyn local", "Brooklyn express", "Staten Island local", "Staten Island express",
     ]  # fmt: skip
     queens = [r["short_name"] for r in bus if r["group"] == "Queens local"]
     assert queens.index("Q6") < queens.index("Q10")  # natural, not lexical, order
+    ids = {r["id"] for r in bus}
+    assert {"Q58", "M15", "S79+", "SIM1C", "X27", "BXM1", "B100"} <= ids  # one from each feed
+    assert not [r for r in bus if "shuttle" in r["long_name"].lower()]  # shuttles are skipped
 
 
 def test_stations_geojson(client):
@@ -49,7 +53,8 @@ def test_stations_geojson(client):
 
 def test_bus_stops(client):
     fc = client.get("/api/bus/stops").json()
-    assert len(fc["features"]) == 2758
+    assert len(fc["features"]) > 10_000
+    assert len({f["id"] for f in fc["features"]}) == len(fc["features"])  # merged, no duplicates
     bus_ids = {r["id"] for r in client.get("/api/routes").json() if r["mode"] == "bus"}
     for f in fc["features"]:
         assert f["properties"]["route_ids"], f["properties"]["id"]

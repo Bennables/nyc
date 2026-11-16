@@ -21,7 +21,7 @@ from . import cache, proximity
 from .db import make_pool, migrate
 from .gtfs import Dataset, load_dataset
 from .proximity import Link, Place
-from .settings import DEFAULT_BUS_DIR, DEFAULT_GTFS_DIR, Settings
+from .settings import DEFAULT_BUS_DIRS, DEFAULT_GTFS_DIR, Settings
 
 log = logging.getLogger("uvicorn.error")
 
@@ -36,6 +36,7 @@ class LoadReport:
     version: int
     counts: dict[str, int]
     stale_cache_keys_deleted: int | None  # None when Redis was not used
+    timings: dict[str, float]  # seconds per phase
 
 
 def _copy(
@@ -137,9 +138,26 @@ def store(conn: psycopg.Connection, ds: Dataset, links: list[Link], version: int
     return counts
 
 
-def run(settings: Settings, subway_dir: Path, bus_dir: Path | None) -> LoadReport:
-    ds = load_dataset(subway_dir, bus_dir)
+def run(
+    settings: Settings,
+    subway_dir: Path,
+    bus_dirs: Sequence[Path] = (),
+    *,
+    workers: int | None = None,
+) -> LoadReport:
+    timings: dict[str, float] = {}
+    mark = time.perf_counter()
+
+    def lap(name: str) -> None:
+        nonlocal mark
+        now = time.perf_counter()
+        timings[name] = now - mark
+        mark = now
+
+    ds = load_dataset(subway_dir, bus_dirs, workers=workers)
+    lap("parse feeds")
     links = derive_links(ds)
+    lap("derive links")
     version = time.time_ns() // 1_000_000  # ms since epoch: strictly increasing across loads
 
     pool = make_pool(settings, max_size=1)
@@ -153,6 +171,7 @@ def run(settings: Settings, subway_dir: Path, bus_dir: Path | None) -> LoadRepor
                 counts = store(conn, ds, links, version)
     finally:
         pool.close()
+    lap("write postgres")
 
     deleted: int | None = None
     client = cache.make_client(settings.redis_url)
@@ -165,23 +184,41 @@ def run(settings: Settings, subway_dir: Path, bus_dir: Path | None) -> LoadRepor
             log.warning("Loaded, but could not update the Redis cache version: %s", e)
         finally:
             client.close()
-    return LoadReport(version=version, counts=counts, stale_cache_keys_deleted=deleted)
+    lap("update cache")
+    return LoadReport(
+        version=version, counts=counts, stale_cache_keys_deleted=deleted, timings=timings
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Load GTFS feeds into Postgres.")
     parser.add_argument("--subway-dir", type=Path, default=DEFAULT_GTFS_DIR)
-    parser.add_argument("--bus-dir", type=Path, default=DEFAULT_BUS_DIR)
+    parser.add_argument(
+        "--bus-dir",
+        type=Path,
+        action="append",
+        help="a bus feed folder; repeat for several, earliest wins on conflicts. "
+        "Default: every existing gtfs_bx, gtfs_b, gtfs_m, gtfs_q, gtfs_si and gtfs_busco folder.",
+    )
+    parser.add_argument(
+        "--workers", type=int, help="parallel bus feed parsers (default: one per feed)"
+    )
     args = parser.parse_args()
-    bus_dir = args.bus_dir if (args.bus_dir / "stops.txt").is_file() else None
-    if bus_dir is None:
-        print(f"No bus feed at {args.bus_dir}; loading subway only.")
+
+    candidates = args.bus_dir if args.bus_dir else list(DEFAULT_BUS_DIRS)
+    bus_dirs = [d for d in candidates if (d / "stops.txt").is_file()]
+    for d in candidates:
+        if d not in bus_dirs:
+            print(f"Skipping {d}: no feed found there.")
+    if not bus_dirs:
+        print("No bus feeds found; loading the subway only.")
 
     started = time.time()
-    report = run(Settings(), args.subway_dir, bus_dir)
+    report = run(Settings(), args.subway_dir, bus_dirs, workers=args.workers)
     print(f"Loaded dataset version {report.version} in {time.time() - started:.1f}s")
     for table, n in report.counts.items():
         print(f"  {table:<22}{n:>9,}")
+    print("  time by phase: " + ", ".join(f"{k} {v:.1f}s" for k, v in report.timings.items()))
     if report.stale_cache_keys_deleted is not None:
         print(
             f"  redis: cache now at version {report.version}, "
