@@ -1,27 +1,41 @@
-import type { Route, StationDetail } from '../types'
+import { useState } from 'react'
+import type { Nearby, PlaceDetail, Route, Selection } from '../types'
 import { Bullet } from './Bullet'
 
 interface Props {
   name: string
   routeIds: string[]
-  /** Present for subway stations once loaded; bus stops have no transfer data. */
-  detail?: StationDetail | null
   kind: 'station' | 'bus'
+  /** Loaded details for this place; null while loading. */
+  detail: PlaceDetail | null
   routes: Map<string, Route>
-  onSelectStation: (id: string) => void
+  onSelectPlace: (sel: Selection) => void
   onSelectRoute: (id: string) => void
   onClose: () => void
 }
 
+const INITIAL_ROWS = 6
+const MAX_BULLETS = 4
+
 const walkLabel = (seconds: number) =>
   seconds < 60 ? '<1 min walk' : `${Math.ceil(seconds / 60)} min walk`
 
-export function StationPanel({ name, routeIds, detail, kind, routes, onSelectStation, onSelectRoute, onClose }: Props) {
-  const bullets = (ids: string[], size: number) =>
-    ids.map((id) => {
-      const r = routes.get(id)
-      return r ? <Bullet key={id} route={r} size={size} /> : null
-    })
+export function StationPanel({ name, routeIds, kind, detail, routes, onSelectPlace, onSelectRoute, onClose }: Props) {
+  const [showAllNearby, setShowAllNearby] = useState(false)
+
+  const bullets = (ids: string[], size: number, max = Infinity) => (
+    <>
+      {ids.slice(0, max).map((id) => {
+        const r = routes.get(id)
+        return r ? <Bullet key={id} route={r} size={size} /> : null
+      })}
+      {ids.length > max && <span className="muted">+{ids.length - max}</span>}
+    </>
+  )
+
+  const transfers = detail && 'transfers' in detail ? detail.transfers : null
+  const nearby: Nearby[] = detail?.nearby ?? []
+  const visibleNearby = showAllNearby ? nearby : nearby.slice(0, INITIAL_ROWS)
 
   return (
     <section className="section station-panel" aria-labelledby="station-heading">
@@ -36,7 +50,9 @@ export function StationPanel({ name, routeIds, detail, kind, routes, onSelectSta
 
       {kind === 'bus' ? (
         <>
-          <h3>Bus stop · {routeIds.length} {routeIds.length === 1 ? 'route' : 'routes'}</h3>
+          <h3>
+            Bus stop · {routeIds.length} {routeIds.length === 1 ? 'route' : 'routes'}
+          </h3>
           <ul className="transfer-list">
             {routeIds.map((id) => {
               const r = routes.get(id)
@@ -61,17 +77,17 @@ export function StationPanel({ name, routeIds, detail, kind, routes, onSelectSta
         <>
           <div className="bullet-row">{bullets(routeIds, 26)}</div>
           <h3>Transfers</h3>
-          {!detail && <p className="muted">Loading...</p>}
-          {detail && detail.transfers.length === 0 && (
+          {!transfers && <p className="muted">Loading...</p>}
+          {transfers && transfers.length === 0 && (
             <p className="muted">
               No connections to other stations. Transfers between lines here are within the station.
             </p>
           )}
-          {detail && detail.transfers.length > 0 && (
+          {transfers && transfers.length > 0 && (
             <ul className="transfer-list">
-              {detail.transfers.map((t) => (
+              {transfers.map((t) => (
                 <li key={t.station_id}>
-                  <button type="button" onClick={() => onSelectStation(t.station_id)}>
+                  <button type="button" onClick={() => onSelectPlace({ mode: 'subway', id: t.station_id })}>
                     <span className="bullet-row transfer-bullets">{bullets(t.route_ids, 22)}</span>
                     <span className="transfer-main">
                       <span className="result-name">{t.station_name}</span>
@@ -81,6 +97,32 @@ export function StationPanel({ name, routeIds, detail, kind, routes, onSelectSta
                 </li>
               ))}
             </ul>
+          )}
+        </>
+      )}
+
+      {detail && nearby.length > 0 && (
+        <>
+          <h3>{kind === 'bus' ? 'Nearby connections' : 'Nearby bus stops'}</h3>
+          <ul className="transfer-list">
+            {visibleNearby.map((n) => (
+              <li key={`${n.mode}-${n.id}`}>
+                <button type="button" onClick={() => onSelectPlace({ mode: n.mode, id: n.id })}>
+                  <span className="bullet-row transfer-bullets">{bullets(n.route_ids, 22, MAX_BULLETS)}</span>
+                  <span className="transfer-main">
+                    <span className="result-name">{n.name}</span>
+                    <span className="muted">
+                      {walkLabel(n.min_transfer_time)} · {Math.round(n.distance_m)} m
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {nearby.length > INITIAL_ROWS && (
+            <button type="button" className="link-button" onClick={() => setShowAllNearby((v) => !v)}>
+              {showAllNearby ? 'Show fewer' : `Show ${nearby.length - INITIAL_ROWS} more`}
+            </button>
           )}
         </>
       )}

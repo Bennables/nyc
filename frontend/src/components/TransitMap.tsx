@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
 import { BASEMAP, MAP_COLORS, useSystemTheme } from '../theme'
-import type { BusStopProps, Mode, Selection, StationDetail, StationProps } from '../types'
+import type { BusStopProps, Mode, PlaceDetail, Selection, StationProps } from '../types'
 import type { TransitData } from '../useTransitData'
 import { Bullet } from './Bullet'
 
@@ -21,8 +21,8 @@ interface Props {
   layers: Record<Mode, boolean>
   activeRoutes: ReadonlySet<string>
   selection: Selection | null
-  /** Loaded details for the selected subway station, used to draw transfer links. */
-  stationDetail: StationDetail | null
+  /** Loaded details for the selected place, used to draw its transfer and nearby links. */
+  detail: PlaceDetail | null
   onSelect: (sel: Selection | null) => void
 }
 
@@ -38,7 +38,7 @@ interface Hover {
 const matchesActive = (ids: string[]): ExpressionSpecification => ['in', ['get', 'route_id'], ['literal', ids]]
 const modeIs = (mode: Mode): ExpressionSpecification => ['==', ['get', 'mode'], mode]
 
-export function TransitMap({ data, layers, activeRoutes, selection, stationDetail, onSelect }: Props) {
+export function TransitMap({ data, layers, activeRoutes, selection, detail, onSelect }: Props) {
   const mapRef = useRef<MapRef>(null)
   const theme = useSystemTheme()
   const colors = MAP_COLORS[theme]
@@ -99,24 +99,30 @@ export function TransitMap({ data, layers, activeRoutes, selection, stationDetai
     })
   }, [selection, stationById, busStopById])
 
-  const transferLinks = useMemo<FeatureCollection<LineString>>(() => {
-    const features: Feature<LineString>[] = []
-    if (stationDetail) {
-      for (const t of stationDetail.transfers) {
-        const to = stationById.get(t.station_id)
-        if (!to) continue
+  // Dashed lines from the selected place to its official transfers and to nearby stops.
+  const links = useMemo<FeatureCollection<LineString, { kind: 'transfer' | 'nearby' }>>(() => {
+    const features: Feature<LineString, { kind: 'transfer' | 'nearby' }>[] = []
+    if (detail) {
+      const from: [number, number] = [detail.lon, detail.lat]
+      const add = (kind: 'transfer' | 'nearby', to: [number, number]) =>
         features.push({
           type: 'Feature',
-          properties: {},
-          geometry: {
-            type: 'LineString',
-            coordinates: [[stationDetail.lon, stationDetail.lat], to.geometry.coordinates],
-          },
+          properties: { kind },
+          geometry: { type: 'LineString', coordinates: [from, to] },
         })
+      if ('transfers' in detail) {
+        for (const t of detail.transfers) {
+          const to = stationById.get(t.station_id)
+          if (to) add('transfer', to.geometry.coordinates as [number, number])
+        }
+      }
+      for (const n of detail.nearby) {
+        const to = (n.mode === 'subway' ? stationById : busStopById).get(n.id)
+        if (to) add('nearby', to.geometry.coordinates as [number, number])
       }
     }
     return { type: 'FeatureCollection', features }
-  }, [stationDetail, stationById])
+  }, [detail, stationById, busStopById])
 
   const placeOpacity: ExpressionSpecification | number = filtering
     ? ['case', ['any', ...active.map((r): ExpressionSpecification => ['in', r, ['get', 'route_ids']])], 1, 0.2]
@@ -284,11 +290,23 @@ export function TransitMap({ data, layers, activeRoutes, selection, stationDetai
             />
       </Source>
 
-      <Source id="transfers" type="geojson" data={transferLinks}>
+      <Source id="links" type="geojson" data={links}>
         <Layer
           id="transfer-links"
           type="line"
+          filter={['==', ['get', 'kind'], 'transfer']}
           paint={{ 'line-color': colors.transfer, 'line-width': 2, 'line-dasharray': [1.5, 1.5] }}
+        />
+        <Layer
+          id="nearby-links"
+          type="line"
+          filter={['==', ['get', 'kind'], 'nearby']}
+          paint={{
+            'line-color': colors.selected,
+            'line-width': 2,
+            'line-dasharray': [0.5, 1.5],
+            'line-opacity': 0.85,
+          }}
         />
       </Source>
 

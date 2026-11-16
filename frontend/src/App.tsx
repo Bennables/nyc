@@ -4,7 +4,7 @@ import { RouteFilter } from './components/RouteFilter'
 import { StationPanel } from './components/StationPanel'
 import { StationSearch } from './components/StationSearch'
 import { TransitMap } from './components/TransitMap'
-import type { Mode, Selection, StationDetail } from './types'
+import type { Mode, PlaceDetail, Selection } from './types'
 import { useTransitData } from './useTransitData'
 
 const nf = new Intl.NumberFormat('en-US')
@@ -14,22 +14,24 @@ export default function App() {
   const [layers, setLayers] = useState<Record<Mode, boolean>>({ subway: true, bus: true })
   const [activeRoutes, setActiveRoutes] = useState<ReadonlySet<string>>(new Set())
   const [selection, setSelection] = useState<Selection | null>(null)
-  const [loaded, setLoaded] = useState<StationDetail | null>(null)
+  const [loaded, setLoaded] = useState<PlaceDetail | null>(null)
 
-  const stationId = selection?.mode === 'subway' ? selection.id : null
-  const stationDetail = loaded?.id === stationId ? loaded : null
+  const selMode = selection?.mode
+  const selId = selection?.id
+  const detail = loaded && loaded.mode === selMode && loaded.id === selId ? loaded : null
 
   useEffect(() => {
-    if (!stationId) return
+    if (!selMode || !selId) return
     const ctrl = new AbortController()
-    api
-      .station(stationId, ctrl.signal)
-      .then(setLoaded)
+    const request =
+      selMode === 'subway' ? api.station(selId, ctrl.signal) : api.busStop(selId, ctrl.signal)
+    request
+      .then((d) => setLoaded({ ...d, mode: selMode }))
       .catch((e: unknown) => {
         if (!(e instanceof DOMException && e.name === 'AbortError')) console.error(e)
       })
     return () => ctrl.abort()
-  }, [stationId])
+  }, [selMode, selId])
 
   const data = state.status === 'ready' ? state.data : null
   const routeById = useMemo(() => new Map(data?.routes.map((r) => [r.id, r])), [data])
@@ -104,9 +106,9 @@ export default function App() {
                 kind={selection.mode === 'bus' ? 'bus' : 'station'}
                 name={selected.name}
                 routeIds={selected.route_ids}
-                detail={stationDetail}
+                detail={detail}
                 routes={routeById}
-                onSelectStation={(id) => select({ mode: 'subway', id })}
+                onSelectPlace={select}
                 onSelectRoute={focusRoute}
                 onClose={() => setSelection(null)}
               />
@@ -129,7 +131,7 @@ export default function App() {
           layers={layers}
           activeRoutes={activeRoutes}
           selection={selection}
-          stationDetail={stationDetail}
+          detail={detail}
           onSelect={select}
         />
       )}

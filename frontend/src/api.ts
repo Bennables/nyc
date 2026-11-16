@@ -1,4 +1,4 @@
-import type { BusStopCollection, LineCollection, Route, StationCollection, StationDetail } from './types'
+import type { BusStopCollection, BusStopDetail, LineCollection, Route, StationCollection, StationDetail } from './types'
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, { signal })
@@ -13,4 +13,6 @@ export const api = {
   lines: () => get<LineCollection>('/api/lines'),
   station: (id: string, signal?: AbortSignal) =>
     get<StationDetail>(`/api/stations/${encodeURIComponent(id)}`, signal),
+  busStop: (id: string, signal?: AbortSignal) =>
+    get<BusStopDetail>(`/api/bus/stops/${encodeURIComponent(id)}`, signal),
 }

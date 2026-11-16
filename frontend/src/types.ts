@@ -44,6 +44,16 @@ export interface Transfer {
   route_ids: string[]
 }
 
+/** A stop or station within walking distance that adds a route (derived by proximity). */
+export interface Nearby {
+  mode: Mode
+  id: string
+  name: string
+  distance_m: number
+  min_transfer_time: number
+  route_ids: string[]
+}
+
 export interface StationDetail {
   id: string
   name: string
@@ -51,7 +61,19 @@ export interface StationDetail {
   lon: number
   route_ids: string[]
   transfers: Transfer[]
+  nearby: Nearby[]
 }
+
+export interface BusStopDetail {
+  id: string
+  name: string
+  lat: number
+  lon: number
+  route_ids: string[]
+  nearby: Nearby[]
+}
+
+export type PlaceDetail = (StationDetail | BusStopDetail) & { mode: Mode }
 
 /** What is currently selected on the map. Subway and bus ids are separate id spaces. */
 export interface Selection {
