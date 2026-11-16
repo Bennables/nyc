@@ -1,9 +1,80 @@
 # NYC Transit - Design Document
 
-Version: 0.2.0
+Version: 0.2.1
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
+The "What changed" section below lists the differences from earlier versions of this document and of the system.
 Sections marked "Proposal" are ideas for later and are not decisions.
+
+## What changed
+
+Newest first.
+Each entry covers both this document and the system it describes.
+
+### 0.2.1 - this revision (documentation only)
+
+- Added this section.
+- Corrected an omission: the bus colors had been toned down by 35% since commit `a9bd0ed`, but no earlier version of this document mentioned it. It is now described in sections 9.3 and 9.7.
+
+### 0.2.0 - all bus feeds loaded (`00f72af`, `8500cbe`, `fb1882e`)
+
+The five NYC Transit borough bus feeds were loaded alongside the MTA Bus Company feed, and the loader was made faster.
+
+| Measure | 0.1.1 | 0.2.0 |
+| --- | --- | --- |
+| Routes (bus) | 121 (92) | 374 (345) |
+| Bus stops | 2,758 | 13,465 |
+| Route lines | 421 | 1,503 |
+| Line points | about 55,000 | about 142,000 |
+| Proximity links | 3,229 | 26,582 |
+| Most links on one place | 12 | 25 |
+| Stations with a nearby bus stop | 140 of 496 | 435 of 496 |
+| Bus route groups | 6 | 9 |
+| Database size | 11 MB | 17 MB |
+| `/api/lines`, raw and gzipped | 1.3 MB, 147 KB | 3.3 MB, 364 KB |
+| `/api/bus/stops`, raw and gzipped | 500 KB, 61 KB | 2.3 MB, 304 KB |
+| `stop_times` rows read by the loader | 1.6 million | 8.0 million |
+| Full load | about 4 s | 4.4 s |
+| Backend tests | 42 | 63 |
+
+What changed in behavior:
+
+- The loader takes several bus folders, with a repeatable `--bus-dir` and a `--workers` option. The earlier folder wins where feeds overlap, and the default order puts the NYC Transit feeds first. The `DEFAULT_BUS_DIR` setting became `DEFAULT_BUS_DIRS`.
+- A stop that appears in several feeds is merged into one: it takes the first feed's name and position, and the union of the routes.
+- Only routes that have trips are kept, and the 52 shuttle bus routes (type 711) are skipped. Stops that only skipped routes served are dropped.
+- New route groups: Manhattan local, Staten Island local and Staten Island express. The X routes join Brooklyn express.
+- The sidebar's bus groups now start collapsed. They had started expanded since commit `392a156`.
+- The loader prints the time spent in each phase.
+
+What was removed or loosened:
+
+- A bus route with an unrecognized prefix used to stop the load with an error. It is now listed under "Other bus" with a warning.
+- Bus stops that no route serves are no longer loaded. In the current feeds there were none.
+
+Internal changes:
+
+- `stop_times.txt` is read as bytes instead of with the csv module, one process parses each bus feed, and the stop-to-route mapping is done afterwards (section 4.5).
+- New synthetic-feed tests cover the merge rules, and the shared fixtures now load all six bus feeds.
+
+Document changes: sections 3.0, 3.3, 4.1, 4.2, 4.3, 4.5 (new), 5.2, 5.3, 6.3, 7.3, 9.6, 10.3, 11.1, 12 and 13 were updated.
+
+### 0.1.1 - data sources and borough feed analysis (`2d54078`, `40eaba1`)
+
+The system's behavior did not change in this version.
+The only code change was in `.gitignore`, which now ignores every `/gtfs*/` folder, so the new feed downloads cannot be committed by accident.
+
+Document changes:
+
+- New section 3.0 lists every MTA feed with its download URL. All ten URLs were checked on 2026-11-16 and returned HTTP 200. It also quotes the MTA's notes on how the bus files are split and the free-use terms.
+- A note was added about an unrelated `gtfs/` folder, which holds Los Angeles Metrolink data and is not used.
+- New section 3.3 analyzes the five borough bus feeds: a route list shared by every file, 52 placeholder shuttle routes, one stop id scheme across feeds, and 104 routes the loader could not yet read.
+- The limitations section now says why bus coverage was partial.
+- The README gained a "Data sources" section.
+
+### 0.1.0 - first version (`67b777b`)
+
+The first complete description of the system, as it stood at commit `9647e40`.
+It covered the subway feed and the MTA Bus Company feed only, the Postgres schema and loader, the proximity links, the API with its Redis cache and browser caching, the frontend, the decision log, and the known limitations.
 
 ## 1. Overview
 
@@ -513,7 +584,7 @@ Their order, from bottom to top:
 | --- | --- | --- |
 | 1 | `bus-lines-dim` | Non-highlighted bus lines, only while filtering |
 | 2 | `bus-lines-casing` | Thin white outline (translucent in dark mode) |
-| 3 | `bus-lines` | Feed colors, thin |
+| 3 | `bus-lines` | Feed colors with 35% less saturation, thin |
 | 4 | `lines-dim` | Non-highlighted subway lines, only while filtering |
 | 5 | `lines-casing` | Wide casing so subway lines stand out |
 | 6 | `lines-colored` | Subway colors, wide |
@@ -555,7 +626,8 @@ Choosing a route highlights it, and choosing a place selects it.
 
 ### 9.7 Visual design
 
-- Subway routes use official circles. Express variants are diamonds. Bus routes are rounded pills in the feed color.
+- Subway routes use official circles. Express variants are diamonds. Bus routes are rounded pills.
+- Bus colors are the feed's official colors with their saturation reduced by 35%, on both the map lines and the route pills, so the subway keeps the MTA's full colors and stands out. This is done in the frontend (`BUS_MUTE` in `useTransitData.ts`), and the API still serves the official colors.
 - The theme follows the operating system setting (light or dark) and changes the basemap too. There is no manual switch.
 - Basemaps are CARTO Positron and Dark Matter.
 - Below 720 px wide, the sidebar becomes a panel at the top, the zoom buttons are hidden, and the map attribution stays visible.
