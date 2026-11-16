@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.2.5
+Version: 0.2.6
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 The "What changed" section below lists the differences from earlier versions of this document and of the system.
@@ -11,7 +11,11 @@ Sections marked "Proposal" are ideas for later and are not decisions.
 Newest first.
 Each entry covers both this document and the system it describes.
 
-### 0.2.5 - this revision (documentation only)
+### 0.2.6 - this revision (documentation only)
+
+- Added CARTO's definitions of commercial and non-commercial use, and what a public deployment would need, to the limitations section.
+
+### 0.2.5 - documentation only
 
 - Recorded CARTO's basemap usage terms, checked on 2026-11-16 against CARTO's FAQ (https://docs.carto.com/faqs/carto-basemaps), and added how tile loading works. See the limitations section.
 - Nothing in the system changed.
@@ -790,6 +794,8 @@ These shaped the current design and are worth remembering.
   - CARTO and OpenStreetMap credit must stay visible on the map. The compact attribution control provides it, so it must not be hidden.
   - A typical session here makes a few dozen tile requests (6 to 12 per zoom level), so the free limits are far from a concern for personal or development use. A public deployment would need to count them.
   - If CARTO requires a key for vector tiles, a free key would be added to the style and tile URLs in `basemap.ts`.
+  - CARTO's terms (https://www.carto.com/legal/basemap-terms/, section 1.g) define commercial use as use in or for a website, application, product or service that is offered for a fee, that generates revenue (including through advertising), or that is operated by or on behalf of a business in the course of its trade or profession. Non-commercial use is any other use, including personal, educational, academic, research and non-profit use.
+  - Before a public deployment: the terms say to always use the service with your own API key (section 8), and above the free limit CARTO may rate-limit, suspend or block use at any time and without notice (section 12.e). Rate limiting would leave the basemap blank. Describe the use accurately when the key is issued, since free access depends on it (section 3.b).
 - **Frontend has no automated tests.** UI regressions are caught only by manual checks.
 
 ## 14. Proposal: live updates (not decided)
