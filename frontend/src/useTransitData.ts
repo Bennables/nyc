@@ -33,16 +33,32 @@ function muteBus(routes: Route[], lines: LineCollection): { routes: Route[]; lin
   return { routes: muted, lines: { ...lines, features } }
 }
 
+// One load shared by every caller. React's development mode runs effects twice on purpose, and
+// without this the app would download all the transit data twice. A failed load is not kept, so a
+// later mount can try again.
+let loading: Promise<TransitData> | null = null
+
+function loadTransitData(): Promise<TransitData> {
+  loading ??= Promise.all([api.routes(), api.stations(), api.busStops(), api.lines()])
+    .then(([routes, stations, busStops, lines]) => {
+      const muted = muteBus(routes, lines)
+      return { routes: muted.routes, stations, busStops, lines: muted.lines }
+    })
+    .catch((e: unknown) => {
+      loading = null
+      throw e
+    })
+  return loading
+}
+
 export function useTransitData(): DataState {
   const [state, setState] = useState<DataState>({ status: 'loading' })
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([api.routes(), api.stations(), api.busStops(), api.lines()])
-      .then(([routes, stations, busStops, lines]) => {
-        if (cancelled) return
-        const muted = muteBus(routes, lines)
-        setState({ status: 'ready', data: { routes: muted.routes, stations, busStops, lines: muted.lines } })
+    loadTransitData()
+      .then((data) => {
+        if (!cancelled) setState({ status: 'ready', data })
       })
       .catch((e: unknown) => {
         if (!cancelled)
