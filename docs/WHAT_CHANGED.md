@@ -7,7 +7,7 @@ The full design at an earlier version can be viewed from git with the command gi
 
 | Version | Date       | Kind   | What changed                                     | Commits                         | Details                           |
 | ------- | ---------- | ------ | ------------------------------------------------ | ------------------------------- | --------------------------------- |
-| 0.3.1   | 2026-11-17 | system | opening a bus group loads all its lines          | this revision                   | [v0.3.1.md](versions/v0.3.1.md)   |
+| 0.3.1   | 2026-11-17 | system | opening a bus group loads all its lines          | `7f6229e`, `218852d`, `8f8a286` | [v0.3.1.md](versions/v0.3.1.md)   |
 | 0.3.0   | 2026-11-17 | system | bus data loads on request                        | `9dbb5cd`                       | [v0.3.0.md](versions/v0.3.0.md)   |
 | 0.2.10  | 2026-11-17 | system | complete example env files                       | `c51d027`                       | [v0.2.10.md](versions/v0.2.10.md) |
 | 0.2.9   | 2026-11-17 | docs   | tables aligned                                   | `7af0876`                       | [v0.2.9.md](versions/v0.2.9.md)   |
