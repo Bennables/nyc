@@ -103,11 +103,12 @@ The dev server proxies `/api` to `http://127.0.0.1:8000` (override with `API_TAR
 | `GET /api/stations/{id}`           | One station with its official transfers and nearby bus stops          |
 | `GET /api/bus/stops/{id}`          | One bus stop with nearby stops and subway stations                    |
 | `GET /api/bus/routes/{id}/line`    | The lines of one bus route, loaded when the route is picked           |
+| `GET /api/bus/groups/{group}/lines`| The lines of every route in a bus group, loaded when the group opens  |
 | `GET /api/bus/stops/cells/{x}/{y}` | The bus stops in one map grid cell, loaded as the map is zoomed in    |
 | `GET /api/search/stops?q=`         | Bus stops whose name contains the text                                |
 
 The page loads only the first four (about 55 KB compressed).
-Bus lines and bus stops are loaded on request: a route's line when you pick the route, and stops by grid cell once you zoom in to zoom 13.
+Bus lines and bus stops are loaded on request: a group's lines when you open the group in the sidebar, a route's line when you pick the route, and stops by grid cell once you zoom in to zoom 13.
 Responses are cached in Redis under `nyc:v{version}:{name}`, for example one entry per bus route and one per grid cell.
 Keys never expire.
 The loader changes the version after a load, which retires the old entries immediately.

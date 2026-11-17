@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.3.0
+Version: 0.3.1
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -418,10 +418,11 @@ The old in-memory design took about 5 seconds.
 | `GET /api/stations/{id}`           | Station with official `transfers` and derived `nearby`            | No              |
 | `GET /api/bus/stops/{id}`          | Bus stop with derived `nearby`                                    | No              |
 | `GET /api/bus/routes/{id}/line`    | GeoJSON lines of one bus route                                    | Yes, per route  |
+| `GET /api/bus/groups/{group}/lines`| GeoJSON lines of every route in one bus group                     | Yes, per group  |
 | `GET /api/bus/stops/cells/{x}/{y}` | GeoJSON points for the bus stops in one grid cell                 | Yes, per cell   |
 | `GET /api/search/stops?q=&limit=`  | Bus stops whose name contains `q`, names that start with it first | No              |
 
-Unknown ids return 404, and a subway route id given to the bus line endpoint is also a 404.
+Unknown ids return 404, and a subway route id given to the bus line endpoint is also a 404. So is an unknown or subway group name given to the group endpoint.
 The first five rows are what the page loads when it opens.
 The bus rows are loaded on request (section 9.9), so a page load does not carry thousands of stops and lines.
 The earlier all-at-once endpoints, `/api/lines` and `/api/bus/stops`, were removed in 0.3.0.
@@ -471,7 +472,7 @@ No pub/sub is wired yet.
 ### 8.1 Key design
 
 - Entries are stored at `{prefix}:v{version}:{name}`, for example `nyc:v1794937149542:subway-lines`.
-- The names are `routes`, `stations`, `summary`, `subway-lines`, `bus-cell-extent`, one `bus-line:{route}` per bus route and one `bus-cell:{x}:{y}` per grid cell. A route or cell is stored the first time someone asks for it.
+- The names are `routes`, `stations`, `summary`, `subway-lines`, `bus-cell-extent`, one `bus-line:{route}` per bus route, one `bus-group-lines:{group}` per bus group and one `bus-cell:{x}:{y}` per grid cell. A route or cell is stored the first time someone asks for it.
 - The current version is stored at `{prefix}:dataset_version`.
 - Entries never expire. The version, not a timer, decides freshness.
 - The default prefix is `nyc`. It is needed because the Redis instance is shared with other projects.
@@ -505,7 +506,7 @@ About 1,000 lines of TypeScript plus 133 lines of CSS.
 | `App.tsx`                      | Owns all state. Wires search, panel, route filter and map. |
 | `useTransitData.ts`, `api.ts`  | Loads routes, stations, subway lines and the summary in parallel on startup. `api.ts` is the one place that calls the API. |
 | `useBusStops.ts`               | Loads bus stops by grid cell as the map shows them, and keeps what it loaded. |
-| `useBusLines.ts`               | Loads a bus route's line the first time the route is picked, and keeps it. |
+| `useBusLines.ts`               | Loads a bus group's lines when the group is opened, or one route's line when it is picked, and keeps them. |
 | `components/TransitMap.tsx`    | The map: layers, hover, click, camera moves. |
 | `components/StationSearch.tsx` | Combined search box. Routes and stations are searched in the browser, bus stops on the server. |
 | `components/StationPanel.tsx`  | Details for a selected station or bus stop. |
@@ -540,8 +541,8 @@ Their order, from bottom to top:
 
 | Order | Layer               | Notes                                                                 |
 | ----- | ------------------- | --------------------------------------------------------------------- |
-| 1     | `bus-lines-casing`  | Thin white outline (translucent in dark mode), picked bus routes only |
-| 2     | `bus-lines`         | Feed colors with 35% less saturation, picked bus routes only          |
+| 1     | `bus-lines-casing`  | Thin white outline (translucent in dark mode), picked or open-group bus routes only |
+| 2     | `bus-lines`         | Feed colors with 35% less saturation, picked or open-group bus routes only          |
 | 3     | `lines-dim`         | Non-highlighted subway lines, only while filtering                    |
 | 4     | `lines-casing`      | Wide casing so subway lines stand out                                 |
 | 5     | `lines-colored`     | Subway colors, wide                                                   |
@@ -554,9 +555,12 @@ Their order, from bottom to top:
 | 12    | `station-labels`    | Station names from zoom 13                                            |
 
 The bus lines and the subway lines are two map sources, and they must stay declared in that order so the subway is drawn on top.
-No bus lines are shown until a bus route is picked, and the subway is shown in full until then.
+No bus lines are shown until a bus route is picked or a bus group is opened in the sidebar, and the subway is shown in full until then.
+Opening a group draws every line in the group, and closing it removes them.
+While routes are picked, only the picked routes are drawn, even in an open group.
+Hidden bus layers load nothing, whatever groups are open.
 Subway lines sit above bus lines, and stations sit above everything.
-Filtering works with expressions: a layer's filter matches the active route ids, and the subway dim layer shows the rest. Bus lines have no dim layer, because only picked routes are ever loaded.
+Filtering works with expressions: a layer's filter matches the active route ids, and the subway dim layer shows the rest. Bus lines have no dim layer, because only picked routes, or the routes of open groups, are ever drawn.
 Station and stop opacity drops to 0.2 when they do not serve a highlighted route.
 
 ### 9.4 Interactions
@@ -582,6 +586,8 @@ Choosing a route highlights it, and choosing a place selects it.
 - A bus stop panel lists the routes serving it, and its nearby stops and stations.
 - Nearby lists show 6 rows and expand with "Show more".
 - The route list has ten collapsible groups: Subway and the nine bus groups, all collapsed at start. A group opens by itself when one of its routes is highlighted, so a route chosen from search or a stop panel is never hidden.
+Opening a bus group fetches all of its lines in one request (up to about 600 KB raw for a group) and draws them.
+Picking a route whose group has not been requested fetches just that route first, so the highlight is quick.
 - When exactly one route is highlighted, a card shows its long name and description.
 
 ### 9.7 Visual design
@@ -715,7 +721,7 @@ These shaped the current design and are worth remembering.
 | Shuttle routes              | Skipped                                                                                                       | Load them                                                       | They are placeholders with no trips |
 | Bus route groups            | Nine groups, X routes with Brooklyn express                                                                   | Fewer, coarser groups                                           | Matches how riders think of the routes |
 | Basemap detail              | Remove building, side street, rail and small label layers from CARTO's style in the frontend                  | Keep full detail, a different basemap provider, a detail toggle | Keeps the familiar basemap but lets the transit lines stand out. No new service |
-| Bus data loading            | Bus stops by map area on request, bus lines per route on request (changed in 0.3.0)                           | Everything at page load, stops and lines both by area           | The page load was 706 KB gzipped, 97% of it bus stops and lines. Stops are invisible below zoom 13 anyway |
+| Bus data loading            | Bus stops by map area on request, bus lines per open group or picked route on request (changed in 0.3.1)                           | Everything at page load, stops and lines both by area           | The page load was 706 KB gzipped, 97% of it bus stops and lines. Stops are invisible below zoom 13 anyway |
 | Area for bus stops          | Fixed grid cells of 1/20 degree, one cached entry per cell                                                    | The exact screen rectangle                                      | Fixed cells are shared by every user and cacheable in Redis. A rectangle is different every time |
 | Bus stop search             | On the server                                                                                                 | Only stops already loaded                                       | Stops are not all in the browser, and search should find any of them |
 | Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2)                                                                 | Expanded, or subway always visible                              | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
@@ -726,7 +732,7 @@ These shaped the current design and are worth remembering.
 | Link granularity            | Individual stops, pairs that add a route                                                                      | Clustered hubs, all pairs                                       | No new entity. Changed from hubs at the owner's request |
 | Link cap                    | None                                                                                                          | Nearest 5 or 10                                                 | Maximum observed is 12 |
 | Bus colors                  | Feed colors                                                                                                   | Own palette                                                     | Matches the MTA. Express routes share one green |
-| Layer visibility            | Both layers on by default, bus lines thin with white outline, shown only for picked routes (changed in 0.3.0) | Bus off by default                                              | The owner wanted bus routes visible |
+| Layer visibility            | Both layers on by default, bus lines thin with white outline, shown for picked routes or open groups (changed in 0.3.1) | Bus off by default                                              | The owner wanted bus routes visible |
 
 ## 13. Known limitations and risks
 
