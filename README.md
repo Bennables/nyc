@@ -11,6 +11,12 @@ The first iteration uses a pub/sub design for live data, which will later be mig
 - `backend/` is the FastAPI app, the GTFS loader, the SQL migrations and the tests.
 - `frontend/` is the Vite + React + TypeScript app using MapLibre GL.
 
+## Documentation
+
+- [docs/DESIGN.md](docs/DESIGN.md) is the current design of the whole system.
+- [docs/WHAT_CHANGED.md](docs/WHAT_CHANGED.md) is a log of the changes, newest first.
+- [docs/versions/](docs/versions/) holds the design as it stood at each earlier version, one file per version.
+
 ## Data sources
 
 All feeds are free MTA static GTFS schedule files, listed at https://www.mta.info/developers.
