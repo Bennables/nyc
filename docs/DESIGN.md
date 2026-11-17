@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.2.8
+Version: 0.2.9
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -65,17 +65,17 @@ Postgres and Redis are existing Docker containers that this project shares with 
 
 ### 2.1 Components
 
-| Component | Location | Responsibility |
-| --- | --- | --- |
-| GTFS parser | `backend/app/gtfs.py` | Reads both feeds into an in-memory `Dataset`. Used only by the loader. |
-| Proximity | `backend/app/proximity.py` | Derives walking links between nearby places. Pure functions. |
+| Component          | Location                              | Responsibility |
+| ------------------ | ------------------------------------- | --- |
+| GTFS parser        | `backend/app/gtfs.py`                 | Reads both feeds into an in-memory `Dataset`. Used only by the loader. |
+| Proximity          | `backend/app/proximity.py`            | Derives walking links between nearby places. Pure functions. |
 | Geometry and names | `backend/app/geometry.py`, `names.py` | Line simplification and bus stop name cleanup. |
-| Loader | `backend/app/loader.py` | Migrates the schema, replaces table contents in one transaction, bumps the cache version. |
-| Database layer | `backend/app/db.py`, `migrations/` | Connection pool and a small SQL-file migrator. |
-| Repository | `backend/app/repo.py` | All SQL queries used by the API. |
-| API | `backend/app/main.py`, `schemas.py` | HTTP endpoints, response caching, validation models. |
-| Cache | `backend/app/cache.py` | Redis response cache with versioned keys. |
-| Frontend | `frontend/src/` | Map, search, filters and detail panels. |
+| Loader             | `backend/app/loader.py`               | Migrates the schema, replaces table contents in one transaction, bumps the cache version. |
+| Database layer     | `backend/app/db.py`, `migrations/`    | Connection pool and a small SQL-file migrator. |
+| Repository         | `backend/app/repo.py`                 | All SQL queries used by the API. |
+| API                | `backend/app/main.py`, `schemas.py`   | HTTP endpoints, response caching, validation models. |
+| Cache              | `backend/app/cache.py`                | Redis response cache with versioned keys. |
+| Frontend           | `frontend/src/`                       | Map, search, filters and detail panels. |
 
 ## 3. Data sources
 
@@ -85,23 +85,23 @@ Every download URL below was checked on 2026-11-16 and returned HTTP 200.
 
 ### 3.0 Sources
 
-| Feed | Folder | Download | Status |
-| --- | --- | --- | --- |
-| Subway | `gtfs_subway/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Loaded |
-| MTA Bus Company | `gtfs_busco/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip | Loaded |
-| Bus, Bronx | `gtfs_bx/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Loaded |
-| Bus, Brooklyn | `gtfs_b/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Loaded |
-| Bus, Manhattan | `gtfs_m/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Loaded |
-| Bus, Queens | `gtfs_q/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Loaded |
-| Bus, Staten Island | `gtfs_si/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Loaded |
+| Feed               | Folder         | Download                                             | Status |
+| ------------------ | -------------- | ---------------------------------------------------- | ------ |
+| Subway             | `gtfs_subway/` | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Loaded |
+| MTA Bus Company    | `gtfs_busco/`  | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip  | Loaded |
+| Bus, Bronx         | `gtfs_bx/`     | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip     | Loaded |
+| Bus, Brooklyn      | `gtfs_b/`      | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip      | Loaded |
+| Bus, Manhattan     | `gtfs_m/`      | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip      | Loaded |
+| Bus, Queens        | `gtfs_q/`      | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip      | Loaded |
+| Bus, Staten Island | `gtfs_si/`     | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip     | Loaded |
 
 Also listed on the MTA page and not downloaded:
 
-| Feed | Download | Notes |
-| --- | --- | --- |
-| Subway, supplemented | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_supplemented.zip | Adds most service changes for the next seven days and is updated hourly |
-| Long Island Rail Road | https://rrgtfsfeeds.s3.amazonaws.com/gtfslirr.zip | Commuter rail |
-| Metro-North Railroad | https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip | Commuter rail. The Port Jervis and Pascack Valley lines are in NJ TRANSIT's feed instead |
+| Feed                  | Download                                                   | Notes |
+| --------------------- | ---------------------------------------------------------- | --- |
+| Subway, supplemented  | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_supplemented.zip | Adds most service changes for the next seven days and is updated hourly |
+| Long Island Rail Road | https://rrgtfsfeeds.s3.amazonaws.com/gtfslirr.zip          | Commuter rail |
+| Metro-North Railroad  | https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip           | Commuter rail. The Port Jervis and Pascack Valley lines are in NJ TRANSIT's feed instead |
 
 How the MTA describes the bus files (from the developer page):
 
@@ -127,14 +127,14 @@ The subway feed and the bus feeds differ as follows. The five borough bus feeds 
 
 ### 3.1 Differences between the feeds
 
-| Aspect | Subway | Bus |
-| --- | --- | --- |
-| Stop hierarchy | Parent stations (`location_type=1`) with N and S platform stops | Flat list of stops, no parents |
-| Transfers | `transfers.txt` with 150 walking links between stations plus 463 same-station rows | No `transfers.txt` |
-| Route order | `route_sort_order` column | None, so the loader assigns an order |
-| Stop names | Mixed case | ALL CAPS, cleaned by `pretty_stop_name` |
-| Column order | Standard | Different order in several files, so the parser reads columns by name |
-| Coordinates | Plain numbers | Padded with leading spaces, which `float()` tolerates |
+| Aspect         | Subway                                                                             | Bus                                                                   |
+| -------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Stop hierarchy | Parent stations (`location_type=1`) with N and S platform stops                    | Flat list of stops, no parents                                        |
+| Transfers      | `transfers.txt` with 150 walking links between stations plus 463 same-station rows | No `transfers.txt`                                                    |
+| Route order    | `route_sort_order` column                                                          | None, so the loader assigns an order                                  |
+| Stop names     | Mixed case                                                                         | ALL CAPS, cleaned by `pretty_stop_name`                               |
+| Column order   | Standard                                                                           | Different order in several files, so the parser reads columns by name |
+| Coordinates    | Plain numbers                                                                      | Padded with leading spaces, which `float()` tolerates                 |
 
 ### 3.2 Data used and ignored
 
@@ -148,14 +148,14 @@ This means a route is shown as serving a stop regardless of the day or hour.
 Analyzed on 2026-11-16 before loading them. The findings drove the loader's rules in section 4.2.
 All five feeds share the same schedule period, 2026-10-12 to 2027-01-02, the same as the Bus Company feed.
 
-| Feed | Routes with trips | Stops | Trips | Stop times | Raw shape points |
-| --- | --- | --- | --- | --- | --- |
-| Bronx | 46 | 1,890 | 41,156 | 1,160,917 | 48,972 |
-| Brooklyn | 68 | 4,575 | 58,357 | 2,399,470 | 82,799 |
-| Manhattan | 41 | 1,823 | 37,872 | 1,174,640 | 33,865 |
-| Queens | 40 | 1,422 | 31,199 | 817,866 | 47,555 |
-| Staten Island | 58 | 1,965 | 16,524 | 805,448 | 140,502 |
-| Total | 253 | 11,496 unique | 185,108 | 6,358,341 | 353,693 |
+| Feed          | Routes with trips | Stops         | Trips   | Stop times | Raw shape points |
+| ------------- | ----------------- | ------------- | ------- | ---------- | ---------------- |
+| Bronx         | 46                | 1,890         | 41,156  | 1,160,917  | 48,972           |
+| Brooklyn      | 68                | 4,575         | 58,357  | 2,399,470  | 82,799           |
+| Manhattan     | 41                | 1,823         | 37,872  | 1,174,640  | 33,865           |
+| Queens        | 40                | 1,422         | 31,199  | 817,866    | 47,555           |
+| Staten Island | 58                | 1,965         | 16,524  | 805,448    | 140,502          |
+| Total         | 253               | 11,496 unique | 185,108 | 6,358,341  | 353,693          |
 
 For comparison, the loaded Bus Company feed has 92 routes, 2,758 stops, 45,424 trips and 1,077,998 stop times.
 
@@ -183,19 +183,19 @@ For comparison, the loaded Bus Company feed has 92 routes, 2,758 stops, 45,424 t
 
 #### Effect of loading them
 
-| Measure | Bus Company feed only | All bus feeds (actual) |
-| --- | --- | --- |
-| Bus routes | 92 | 345 (253 plus 92) |
-| Total routes | 121 | 374 |
-| Bus stops | 2,758 | 13,465 |
-| Route lines | 421 lines, 55 thousand points | 1,503 lines (1,389 bus and 114 subway), 142 thousand points |
-| `/api/lines` size | 1.3 MB raw, 147 KB gzipped | 3.3 MB raw, 364 KB gzipped |
-| Proximity links | 3,229 | 26,582 (22,612 bus to bus, 1,985 each way between bus and subway) |
-| Subway stations with a nearby stop | 140 of 496 | 435 of 496 |
-| Most links on one place | 12 | 25 |
-| Places with more than 12 links | 0 | 143 (11 stations and 132 stops) |
-| Database size | 11 MB | 17 MB |
-| Stop times to read | 1.6 million | 8.0 million, loaded in 4.4 seconds (section 4.5) |
+| Measure                            | Bus Company feed only         | All bus feeds (actual)                                            |
+| ---------------------------------- | ----------------------------- | ----------------------------------------------------------------- |
+| Bus routes                         | 92                            | 345 (253 plus 92)                                                 |
+| Total routes                       | 121                           | 374                                                               |
+| Bus stops                          | 2,758                         | 13,465                                                            |
+| Route lines                        | 421 lines, 55 thousand points | 1,503 lines (1,389 bus and 114 subway), 142 thousand points       |
+| `/api/lines` size                  | 1.3 MB raw, 147 KB gzipped    | 3.3 MB raw, 364 KB gzipped                                        |
+| Proximity links                    | 3,229                         | 26,582 (22,612 bus to bus, 1,985 each way between bus and subway) |
+| Subway stations with a nearby stop | 140 of 496                    | 435 of 496                                                        |
+| Most links on one place            | 12                            | 25                                                                |
+| Places with more than 12 links     | 0                             | 143 (11 stations and 132 stops)                                   |
+| Database size                      | 11 MB                         | 17 MB                                                             |
+| Stop times to read                 | 1.6 million                   | 8.0 million, loaded in 4.4 seconds (section 4.5)                  |
 
 The maximum of 25 links keeps the "no cap" decision valid.
 The proximity step itself stays fast at 0.15 seconds.
@@ -269,13 +269,13 @@ It was the slowest part of the loader and nearly all of the time.
 
 Measured on this machine, which varies a lot between runs (see "Things to know"):
 
-| Step | Before | After |
-| --- | --- | --- |
+| Step                                           | Before                             | After                                                         |
+| ---------------------------------------------- | ---------------------------------- | ------------------------------------------------------------- |
 | Scanning `stop_times.txt` of the six bus feeds | 10.7 s (csv module, first profile) | 2.7 s (bytes split, repeated runs; 5.9 s on a cold first run) |
-| Largest feed alone (2.4 million rows) | 2.1 to 4.1 s | 0.86 s, repeated four times |
-| Whole parse step, one process | about 14 s | 6.8 to 8.7 s |
-| Whole parse step, one process per feed | not available | 3.2 to 4.0 s (7.2 s on a cold first run) |
-| Real load, all phases | not measured before | 4.4 s: parse 3.6, links 0.2, Postgres 0.6 |
+| Largest feed alone (2.4 million rows)          | 2.1 to 4.1 s                       | 0.86 s, repeated four times                                   |
+| Whole parse step, one process                  | about 14 s                         | 6.8 to 8.7 s                                                  |
+| Whole parse step, one process per feed         | not available                      | 3.2 to 4.0 s (7.2 s on a cold first run)                      |
+| Real load, all phases                          | not measured before                | 4.4 s: parse 3.6, links 0.2, Postgres 0.6                     |
 
 The scan was about three quarters of the time before and is about a third of it now.
 Reading the other files (`trips.txt`, `shapes.txt`) and simplifying shapes was never the bottleneck and is unchanged.
@@ -302,15 +302,15 @@ Links are derived from coordinates in `backend/app/proximity.py`.
 
 These rules were chosen by the project owner.
 
-| Rule | Value |
-| --- | --- |
-| Distance | Straight-line (haversine) distance of at most 150 m |
-| Granularity | Individual stops and stations, not clusters |
+| Rule               | Value |
+| ------------------ | --- |
+| Distance           | Straight-line (haversine) distance of at most 150 m |
+| Granularity        | Individual stops and stations, not clusters |
 | When a link exists | From A to B only if B serves at least one route that A does not |
-| Directional | Yes. A link may exist one way only, for example from a stop with one route to a stop with two |
-| Subway to subway | Never derived. The MTA's own `transfers.txt` is authoritative |
-| Walk time | `distance x 1.3 / 1.2 m/s`, rounded to whole seconds |
-| Cap per place | None |
+| Directional        | Yes. A link may exist one way only, for example from a stop with one route to a stop with two |
+| Subway to subway   | Never derived. The MTA's own `transfers.txt` is authoritative |
+| Walk time          | `distance x 1.3 / 1.2 m/s`, rounded to whole seconds |
+| Cap per place      | None |
 
 The factor 1.3 approximates the street grid compared with a straight line.
 Walk time uses the same unit (seconds) as the MTA's `min_transfer_time`, so the UI treats both alike.
@@ -323,18 +323,18 @@ Computing all links for about 14,000 places takes about 0.2 seconds.
 
 ### 5.3 Results on the current feeds
 
-| Measure | Value |
-| --- | --- |
-| Links stored | 26,582 |
-| Bus to bus | 22,612 |
-| Bus to subway | 1,985 |
-| Subway to bus | 1,985 |
-| Stations with at least one link | 435 of 496 |
-| Bus stops with at least one link | 7,288 of 13,465 |
-| Median links per linked place | 4 for stations, 2 for stops |
-| Maximum links for one place | 25 |
-| Places with more than 12 links | 143 (11 stations and 132 stops) |
-| Walk time range | 0 to 162 seconds |
+| Measure                          | Value                           |
+| -------------------------------- | ------------------------------- |
+| Links stored                     | 26,582                          |
+| Bus to bus                       | 22,612                          |
+| Bus to subway                    | 1,985                           |
+| Subway to bus                    | 1,985                           |
+| Stations with at least one link  | 435 of 496                      |
+| Bus stops with at least one link | 7,288 of 13,465                 |
+| Median links per linked place    | 4 for stations, 2 for stops     |
+| Maximum links for one place      | 25                              |
+| Places with more than 12 links   | 143 (11 stations and 132 stops) |
+| Walk time range                  | 0 to 162 seconds                |
 
 The busiest place has 25 links, so no cap is needed and the panels stay readable thanks to "Show more".
 With the Bus Company feed alone the maximum was 12 and 3,229 links existed.
@@ -347,18 +347,18 @@ Everything is in the connection's `search_path` schema, which is `public` normal
 
 ### 6.1 Tables
 
-| Table | Key | Purpose |
-| --- | --- | --- |
-| `route` | `id` | Both modes. Has `mode`, `route_group`, names, description, colors, unique `sort_order`, `is_express_variant`. |
-| `subway_station` | `id` | Name and coordinates. |
-| `subway_station_route` | `(station_id, route_id)` | Which routes serve a station. |
-| `subway_transfer` | `(from_station_id, to_station_id)` | Official walking transfers with `min_transfer_time` in seconds. |
-| `bus_stop` | `id` | Name and coordinates. |
-| `bus_stop_route` | `(stop_id, route_id)` | Which routes serve a stop. |
-| `line` | `id` (identity) | One simplified geometry per row. `coords` is JSONB `[[lon, lat], ...]`. Indexed by `route_id`. |
-| `proximity_link` | `(from_mode, from_id, to_mode, to_id)` | Derived links with `distance_m` and `walk_seconds`. |
-| `dataset_meta` | `id` (always true) | One row with the dataset `version`, load time and the proximity parameters used. |
-| `schema_migrations` | `name` | Which migration files have been applied. |
+| Table                  | Key                                    | Purpose |
+| ---------------------- | -------------------------------------- | --- |
+| `route`                | `id`                                   | Both modes. Has `mode`, `route_group`, names, description, colors, unique `sort_order`, `is_express_variant`. |
+| `subway_station`       | `id`                                   | Name and coordinates. |
+| `subway_station_route` | `(station_id, route_id)`               | Which routes serve a station. |
+| `subway_transfer`      | `(from_station_id, to_station_id)`     | Official walking transfers with `min_transfer_time` in seconds. |
+| `bus_stop`             | `id`                                   | Name and coordinates. |
+| `bus_stop_route`       | `(stop_id, route_id)`                  | Which routes serve a stop. |
+| `line`                 | `id` (identity)                        | One simplified geometry per row. `coords` is JSONB `[[lon, lat], ...]`. Indexed by `route_id`. |
+| `proximity_link`       | `(from_mode, from_id, to_mode, to_id)` | Derived links with `distance_m` and `walk_seconds`. |
+| `dataset_meta`         | `id` (always true)                     | One row with the dataset `version`, load time and the proximity parameters used. |
+| `schema_migrations`    | `name`                                 | Which migration files have been applied. |
 
 ### 6.2 Views
 
@@ -399,15 +399,15 @@ The old in-memory design took about 5 seconds.
 
 ### 7.2 Endpoints
 
-| Endpoint | Returns | Cached in Redis |
-| --- | --- | --- |
-| `GET /api/health` | `{"status": "ok"}` after a database check | No |
-| `GET /api/routes` | List of all routes ordered by `sort_order` | Yes |
-| `GET /api/stations` | GeoJSON points with `id`, `name`, `route_ids`, `has_transfers` | Yes |
-| `GET /api/bus/stops` | GeoJSON points with `id`, `name`, `route_ids` | Yes |
-| `GET /api/lines` | GeoJSON lines with `route_id`, `mode`, `color` | Yes |
-| `GET /api/stations/{id}` | Station with official `transfers` and derived `nearby` | No |
-| `GET /api/bus/stops/{id}` | Bus stop with derived `nearby` | No |
+| Endpoint                  | Returns                                                        | Cached in Redis |
+| ------------------------- | -------------------------------------------------------------- | --------------- |
+| `GET /api/health`         | `{"status": "ok"}` after a database check                      | No              |
+| `GET /api/routes`         | List of all routes ordered by `sort_order`                     | Yes             |
+| `GET /api/stations`       | GeoJSON points with `id`, `name`, `route_ids`, `has_transfers` | Yes             |
+| `GET /api/bus/stops`      | GeoJSON points with `id`, `name`, `route_ids`                  | Yes             |
+| `GET /api/lines`          | GeoJSON lines with `route_id`, `mode`, `color`                 | Yes             |
+| `GET /api/stations/{id}`  | Station with official `transfers` and derived `nearby`         | No              |
+| `GET /api/bus/stops/{id}` | Bus stop with derived `nearby`                                 | No              |
 
 Unknown ids return 404.
 The four collection endpoints are the heavy ones, so they are cached.
@@ -423,12 +423,12 @@ The two detail endpoints are single small queries.
 
 Payload sizes for the current data:
 
-| Endpoint | Raw | Gzipped |
-| --- | --- | --- |
-| `/api/routes` | 91 KB | 11 KB |
-| `/api/stations` | 93 KB | 12 KB |
-| `/api/bus/stops` | 2.3 MB | 304 KB |
-| `/api/lines` | 3.3 MB | 364 KB |
+| Endpoint         | Raw    | Gzipped |
+| ---------------- | ------ | ------- |
+| `/api/routes`    | 91 KB  | 11 KB   |
+| `/api/stations`  | 93 KB  | 12 KB   |
+| `/api/bus/stops` | 2.3 MB | 304 KB  |
+| `/api/lines`     | 3.3 MB | 364 KB  |
 
 Responses are gzip-compressed by middleware.
 
@@ -475,19 +475,19 @@ About 1,000 lines of TypeScript plus 133 lines of CSS.
 
 ### 9.1 Structure
 
-| File | Role |
-| --- | --- |
-| `App.tsx` | Owns all state. Wires search, panel, route filter and map. |
-| `useTransitData.ts`, `api.ts` | Loads routes, stations, bus stops and lines in parallel on startup. |
-| `components/TransitMap.tsx` | The map: layers, hover, click, camera moves. |
+| File                           | Role |
+| ------------------------------ | --- |
+| `App.tsx`                      | Owns all state. Wires search, panel, route filter and map. |
+| `useTransitData.ts`, `api.ts`  | Loads routes, stations, bus stops and lines in parallel on startup. |
+| `components/TransitMap.tsx`    | The map: layers, hover, click, camera moves. |
 | `components/StationSearch.tsx` | Combined search box. |
-| `components/StationPanel.tsx` | Details for a selected station or bus stop. |
-| `components/RouteFilter.tsx` | Layer toggles and route chips. |
-| `components/Bullet.tsx` | The route symbol: circle, diamond or bus pill. |
-| `theme.ts` | The light or dark setting and the map colors for each. |
-| `basemap.ts` | Fetches CARTO's basemap style and removes the detail layers (section 9.7). |
-| `maplibre-worker.ts` | Registers MapLibre's web worker (section 11.1). |
-| `types.ts` | Types for API responses and selection. |
+| `components/StationPanel.tsx`  | Details for a selected station or bus stop. |
+| `components/RouteFilter.tsx`   | Layer toggles and route chips. |
+| `components/Bullet.tsx`        | The route symbol: circle, diamond or bus pill. |
+| `theme.ts`                     | The light or dark setting and the map colors for each. |
+| `basemap.ts`                   | Fetches CARTO's basemap style and removes the detail layers (section 9.7). |
+| `maplibre-worker.ts`           | Registers MapLibre's web worker (section 11.1). |
+| `types.ts`                     | Types for API responses and selection. |
 
 ### 9.2 State
 
@@ -511,21 +511,21 @@ Rules that keep the state consistent:
 All layers stay mounted for the whole session and are shown with `visibility`.
 Their order, from bottom to top:
 
-| Order | Layer | Notes |
-| --- | --- | --- |
-| 1 | `bus-lines-dim` | Non-highlighted bus lines, only while filtering |
-| 2 | `bus-lines-casing` | Thin white outline (translucent in dark mode) |
-| 3 | `bus-lines` | Feed colors with 35% less saturation, thin |
-| 4 | `lines-dim` | Non-highlighted subway lines, only while filtering |
-| 5 | `lines-casing` | Wide casing so subway lines stand out |
-| 6 | `lines-colored` | Subway colors, wide |
-| 7 | `bus-stops` | Visible from zoom 12.5 |
-| 8 | `bus-stop-selected` | Halo on the selected bus stop |
-| 9 | `transfer-links` | Dashed lines to official transfers |
-| 10 | `nearby-links` | Dotted lines to derived nearby places |
-| 11 | `stations` | Larger markers for stations with official transfers |
-| 12 | `station-selected` | Halo on the selected station |
-| 13 | `station-labels` | Station names from zoom 13 |
+| Order | Layer               | Notes                                               |
+| ----- | ------------------- | --------------------------------------------------- |
+| 1     | `bus-lines-dim`     | Non-highlighted bus lines, only while filtering     |
+| 2     | `bus-lines-casing`  | Thin white outline (translucent in dark mode)       |
+| 3     | `bus-lines`         | Feed colors with 35% less saturation, thin          |
+| 4     | `lines-dim`         | Non-highlighted subway lines, only while filtering  |
+| 5     | `lines-casing`      | Wide casing so subway lines stand out               |
+| 6     | `lines-colored`     | Subway colors, wide                                 |
+| 7     | `bus-stops`         | Visible from zoom 12.5                              |
+| 8     | `bus-stop-selected` | Halo on the selected bus stop                       |
+| 9     | `transfer-links`    | Dashed lines to official transfers                  |
+| 10    | `nearby-links`      | Dotted lines to derived nearby places               |
+| 11    | `stations`          | Larger markers for stations with official transfers |
+| 12    | `station-selected`  | Halo on the selected station                        |
+| 13    | `station-labels`    | Station names from zoom 13                          |
 
 Subway lines sit above bus lines, and stations sit above everything.
 Filtering works with expressions: a layer's filter matches the active route ids, and a dim layer shows the rest.
@@ -573,10 +573,10 @@ There is no code splitting yet.
 
 ### 10.1 Containers
 
-| Service | Container | Host port | Notes |
-| --- | --- | --- | --- |
-| Postgres 18.1 | `pg5433` | 5433 | Holds the `nyc_transit` database. Other databases in it belong to other projects. |
-| Redis Stack | `redis-stack` | 6380 | RedisInsight UI on port 8001. No volume, so its data is lost if the container is removed. |
+| Service       | Container     | Host port | Notes |
+| ------------- | ------------- | --------- | --- |
+| Postgres 18.1 | `pg5433`      | 5433      | Holds the `nyc_transit` database. Other databases in it belong to other projects. |
+| Redis Stack   | `redis-stack` | 6380      | RedisInsight UI on port 8001. No volume, so its data is lost if the container is removed. |
 
 Both are pre-existing containers, started with `docker start pg5433 redis-stack`.
 Neither container has a restart policy, so they must be started after Docker restarts.
@@ -591,13 +591,13 @@ The application connects as `nyc_transit` only.
 
 ### 10.3 Configuration
 
-| Setting | Source | Purpose |
-| --- | --- | --- |
-| `DATABASE_URL` | env or `.env` | Required |
-| `REDIS_URL` | env or `.env` | Optional. No caching if absent |
-| `DB_SCHEMA` | env | Isolates data in one schema. Used by tests |
-| `CACHE_PREFIX` | env | Redis key prefix. Default `nyc` |
-| `API_TARGET` | frontend env | Backend URL for the dev proxy |
+| Setting        | Source        | Purpose                                    |
+| -------------- | ------------- | ------------------------------------------ |
+| `DATABASE_URL` | env or `.env` | Required                                   |
+| `REDIS_URL`    | env or `.env` | Optional. No caching if absent             |
+| `DB_SCHEMA`    | env           | Isolates data in one schema. Used by tests |
+| `CACHE_PREFIX` | env           | Redis key prefix. Default `nyc`            |
+| `API_TARGET`   | frontend env  | Backend URL for the dev proxy              |
 
 The loader reads the feed folders from the repo root by default and accepts `--subway-dir`, a repeatable `--bus-dir` (earlier folders win where feeds overlap) and `--workers`.
 Bus folders that do not exist are skipped with a message, and with none present it loads the subway only.
@@ -611,15 +611,15 @@ In short: start the containers, run `init_db.sh` once, run the loader, then star
 
 ### 11.1 Backend (63 tests, about 22 seconds)
 
-| Area | What is covered |
-| --- | --- |
-| Proximity | Distance accuracy, radius edges, grid cell boundaries, directional links, no subway-to-subway links, walk time formula |
-| Geometry and names | Simplification, reversal-independent identity, stop name cleanup |
-| API | Route counts and ordering, bus grouping, GeoJSON validity, official transfer symmetry, nearby links round trip, 404s |
-| HTTP caching | `no-cache` and ETag, 304 on match, 200 on mismatch |
-| Loader | Subway-only load, idempotent reload with a higher version and per-phase timings, refusing to start on an empty database |
+| Area                               | What is covered |
+| ---------------------------------- | --- |
+| Proximity                          | Distance accuracy, radius edges, grid cell boundaries, directional links, no subway-to-subway links, walk time formula |
+| Geometry and names                 | Simplification, reversal-independent identity, stop name cleanup |
+| API                                | Route counts and ordering, bus grouping, GeoJSON validity, official transfer symmetry, nearby links round trip, 404s |
+| HTTP caching                       | `no-cache` and ETag, 304 on match, 200 on mismatch |
+| Loader                             | Subway-only load, idempotent reload with a higher version and per-phase timings, refusing to start on an empty database |
 | Bus feed merging (synthetic feeds) | Shuttles and routes without trips skipped, first feed wins on shared stops with routes unioned, same trip ids in two feeds do not mix, grouping and natural ordering, unknown prefix handling, plain, CRLF and quoted `stop_times` give the same answer, unknown trips are an error, route id clash with the subway, parallel equals serial |
-| Redis | Versioned keys, a hit really comes from Redis, eviction rebuild, stale key removal on reload, API works with Redis down |
+| Redis                              | Versioned keys, a hit really comes from Redis, eviction rebuild, stale key removal on reload, API works with Redis down |
 
 Integration tests load the real feeds into a throwaway schema with its own Redis prefix, then drop both.
 They never touch the real dataset, and tests skip with a clear reason if Postgres, Redis or the feeds are missing.
@@ -635,41 +635,41 @@ UI behavior has been verified by driving the app in headless Chromium with Playw
 
 These shaped the current design and are worth remembering.
 
-| Defect | Cause | Fix |
-| --- | --- | --- |
-| Blank map in dev and production | Vite does not emit MapLibre's worker file | `maplibre-worker.ts` bundles it explicitly with `?worker&url` |
-| Layer rejected with "filter: array expected" | Passing `filter={undefined}` to a layer | Always pass a valid expression |
-| Layers lost their `source` | react-map-gl injects `source` into direct children only, not into fragments | Removed fragments |
-| Lines covered stations after toggles | Conditionally mounted layers are re-added on top of the stack | All layers stay mounted and use `visibility` |
-| Empty route list and no lines in the browser | `Cache-Control: max-age=3600` kept an old response shape | `no-cache` with ETag, and `cache: 'no-cache'` on the client |
-| Slow geometry test (42 s) | Quadratic worst case on a zigzag | Test uses a smooth curve |
+| Defect                                       | Cause                                                                       | Fix                                                           |
+| -------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Blank map in dev and production              | Vite does not emit MapLibre's worker file                                   | `maplibre-worker.ts` bundles it explicitly with `?worker&url` |
+| Layer rejected with "filter: array expected" | Passing `filter={undefined}` to a layer                                     | Always pass a valid expression                                |
+| Layers lost their `source`                   | react-map-gl injects `source` into direct children only, not into fragments | Removed fragments                                             |
+| Lines covered stations after toggles         | Conditionally mounted layers are re-added on top of the stack               | All layers stay mounted and use `visibility`                  |
+| Empty route list and no lines in the browser | `Cache-Control: max-age=3600` kept an old response shape                    | `no-cache` with ETag, and `cache: 'no-cache'` on the client   |
+| Slow geometry test (42 s)                    | Quadratic worst case on a zigzag                                            | Test uses a smooth curve                                      |
 
 ## 12. Decision log
 
-| Decision | Choice | Alternatives considered | Why |
-| --- | --- | --- | --- |
-| Database host | Reuse the `pg5433` container with a new database | New container, host Postgres | Reuses what exists. Only a new database and role are added |
-| Database access | Dedicated role and generated password | Superuser, manual SQL | Least privilege, nothing shared |
-| Spatial work | Compute links in Python and store them | PostGIS, earthdistance | The data is small. PostGIS needs a different image |
-| Redis instance | Existing `redis-stack` on 6380 | New container, host Redis | Reuse. RedisInsight helps with the later pub/sub work |
-| Redis role | Cache now, pub/sub later | Wire pub/sub now | Design channels once real live data exists |
-| Cache invalidation | Versioned keys, no TTL | Fixed TTL, manual flush | The feed is static, and a reload invalidates instantly |
-| Runtime data source | Query Postgres per request | Load into memory at startup | Postgres is the source of truth, and startup is instant |
-| Stored data | Everything the map needs, not timetables | Full `stop_times`, raw GTFS mirror | Keeps the database small. Revisit for the live phase |
-| Python DB layer | psycopg 3 with SQL migrations | SQLAlchemy and Alembic, asyncpg | Explicit SQL and no ORM. Endpoints stay synchronous |
-| Duplicate bus stops | The NYC Transit record wins over the Bus Company record, routes are unioned | Bus Company first, prefix ids per feed | Same physical stop, so merge. NYC Transit is the primary source |
-| Shuttle routes | Skipped | Load them | They are placeholders with no trips |
-| Bus route groups | Nine groups, X routes with Brooklyn express | Fewer, coarser groups | Matches how riders think of the routes |
-| Basemap detail | Remove building, side street, rail and small label layers from CARTO's style in the frontend | Keep full detail, a different basemap provider, a detail toggle | Keeps the familiar basemap but lets the transit lines stand out. No new service |
-| Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2) | Expanded, or subway always visible | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
-| Loader parallelism | One process per bus feed | Single process | The feeds are independent and parsing dominates the load |
-| Link scope | Bus to bus and bus to subway | Bus to subway only, also subway to subway | Subway data is authoritative where it exists |
-| Link radius | 150 m | 250 m, 400 m | Roughly one or two blocks, fewest false links |
-| Walk time | Distance x 1.3 / 1.2 m/s | Straight-line at 1.4 m/s, distance only | Approximates street detours |
-| Link granularity | Individual stops, pairs that add a route | Clustered hubs, all pairs | No new entity. Changed from hubs at the owner's request |
-| Link cap | None | Nearest 5 or 10 | Maximum observed is 12 |
-| Bus colors | Feed colors | Own palette | Matches the MTA. Express routes share one green |
-| Layer visibility | Both on by default, bus lines thin with white outline | Bus off by default | The owner wanted bus routes visible |
+| Decision                    | Choice                                                                                       | Alternatives considered                                         | Why |
+| --------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | --- |
+| Database host               | Reuse the `pg5433` container with a new database                                             | New container, host Postgres                                    | Reuses what exists. Only a new database and role are added |
+| Database access             | Dedicated role and generated password                                                        | Superuser, manual SQL                                           | Least privilege, nothing shared |
+| Spatial work                | Compute links in Python and store them                                                       | PostGIS, earthdistance                                          | The data is small. PostGIS needs a different image |
+| Redis instance              | Existing `redis-stack` on 6380                                                               | New container, host Redis                                       | Reuse. RedisInsight helps with the later pub/sub work |
+| Redis role                  | Cache now, pub/sub later                                                                     | Wire pub/sub now                                                | Design channels once real live data exists |
+| Cache invalidation          | Versioned keys, no TTL                                                                       | Fixed TTL, manual flush                                         | The feed is static, and a reload invalidates instantly |
+| Runtime data source         | Query Postgres per request                                                                   | Load into memory at startup                                     | Postgres is the source of truth, and startup is instant |
+| Stored data                 | Everything the map needs, not timetables                                                     | Full `stop_times`, raw GTFS mirror                              | Keeps the database small. Revisit for the live phase |
+| Python DB layer             | psycopg 3 with SQL migrations                                                                | SQLAlchemy and Alembic, asyncpg                                 | Explicit SQL and no ORM. Endpoints stay synchronous |
+| Duplicate bus stops         | The NYC Transit record wins over the Bus Company record, routes are unioned                  | Bus Company first, prefix ids per feed                          | Same physical stop, so merge. NYC Transit is the primary source |
+| Shuttle routes              | Skipped                                                                                      | Load them                                                       | They are placeholders with no trips |
+| Bus route groups            | Nine groups, X routes with Brooklyn express                                                  | Fewer, coarser groups                                           | Matches how riders think of the routes |
+| Basemap detail              | Remove building, side street, rail and small label layers from CARTO's style in the frontend | Keep full detail, a different basemap provider, a detail toggle | Keeps the familiar basemap but lets the transit lines stand out. No new service |
+| Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2)                                                | Expanded, or subway always visible                              | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
+| Loader parallelism          | One process per bus feed                                                                     | Single process                                                  | The feeds are independent and parsing dominates the load |
+| Link scope                  | Bus to bus and bus to subway                                                                 | Bus to subway only, also subway to subway                       | Subway data is authoritative where it exists |
+| Link radius                 | 150 m                                                                                        | 250 m, 400 m                                                    | Roughly one or two blocks, fewest false links |
+| Walk time                   | Distance x 1.3 / 1.2 m/s                                                                     | Straight-line at 1.4 m/s, distance only                         | Approximates street detours |
+| Link granularity            | Individual stops, pairs that add a route                                                     | Clustered hubs, all pairs                                       | No new entity. Changed from hubs at the owner's request |
+| Link cap                    | None                                                                                         | Nearest 5 or 10                                                 | Maximum observed is 12 |
+| Bus colors                  | Feed colors                                                                                  | Own palette                                                     | Matches the MTA. Express routes share one green |
+| Layer visibility            | Both on by default, bus lines thin with white outline                                        | Bus off by default                                              | The owner wanted bus routes visible |
 
 ## 13. Known limitations and risks
 

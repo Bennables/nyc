@@ -21,15 +21,15 @@ The first iteration uses a pub/sub design for live data, which will later be mig
 
 All feeds are free MTA static GTFS schedule files, listed at https://www.mta.info/developers.
 
-| Folder | Feed | Download | Loaded |
-| --- | --- | --- | --- |
-| `gtfs_subway/` | Subway | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Yes |
-| `gtfs_busco/` | MTA Bus Company | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip | Yes |
-| `gtfs_bx/` | Bus, Bronx | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip | Yes |
-| `gtfs_b/` | Bus, Brooklyn | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip | Yes |
-| `gtfs_m/` | Bus, Manhattan | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip | Yes |
-| `gtfs_q/` | Bus, Queens | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip | Yes |
-| `gtfs_si/` | Bus, Staten Island | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip | Yes |
+| Folder         | Feed               | Download                                             | Loaded |
+| -------------- | ------------------ | ---------------------------------------------------- | ------ |
+| `gtfs_subway/` | Subway             | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip | Yes    |
+| `gtfs_busco/`  | MTA Bus Company    | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip  | Yes    |
+| `gtfs_bx/`     | Bus, Bronx         | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip     | Yes    |
+| `gtfs_b/`      | Bus, Brooklyn      | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip      | Yes    |
+| `gtfs_m/`      | Bus, Manhattan     | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip      | Yes    |
+| `gtfs_q/`      | Bus, Queens        | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip      | Yes    |
+| `gtfs_si/`     | Bus, Staten Island | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip     | Yes    |
 
 To download one feed into its folder, for example the subway:
 
@@ -49,10 +49,10 @@ See `docs/DESIGN.md` section 3 for the details, the full URL list and an analysi
 
 The backend uses two existing Docker containers instead of defining its own.
 
-| Service | Container | Host port | Notes |
-| --- | --- | --- | --- |
-| Postgres 18 | `pg5433` | 5433 | Holds a dedicated `nyc_transit` database and role. Other databases in the container are never touched. |
-| Redis Stack | `redis-stack` | 6380 | Response cache. RedisInsight is on http://localhost:8001. Keys are prefixed `nyc:` because the instance is shared. |
+| Service     | Container     | Host port | Notes |
+| ----------- | ------------- | --------- | --- |
+| Postgres 18 | `pg5433`      | 5433      | Holds a dedicated `nyc_transit` database and role. Other databases in the container are never touched. |
+| Redis Stack | `redis-stack` | 6380      | Response cache. RedisInsight is on http://localhost:8001. Keys are prefixed `nyc:` because the instance is shared. |
 
 Connection settings live in `backend/.env` (gitignored).
 `backend/.env.example` shows the shape.
@@ -89,14 +89,14 @@ The dev server proxies `/api` to `http://127.0.0.1:8000` (override with `API_TAR
 
 ## API
 
-| Endpoint | Returns |
-| --- | --- |
-| `GET /api/routes` | All subway and bus routes with colors, names, groups and descriptions |
-| `GET /api/stations` | GeoJSON points for the subway stations, with the routes serving each |
-| `GET /api/stations/{id}` | One station with its official transfers and nearby bus stops |
-| `GET /api/bus/stops` | GeoJSON points for the bus stops, with the routes serving each |
-| `GET /api/bus/stops/{id}` | One bus stop with nearby stops and subway stations |
-| `GET /api/lines` | GeoJSON route lines, deduplicated and simplified from `shapes.txt` |
+| Endpoint                  | Returns                                                               |
+| ------------------------- | --------------------------------------------------------------------- |
+| `GET /api/routes`         | All subway and bus routes with colors, names, groups and descriptions |
+| `GET /api/stations`       | GeoJSON points for the subway stations, with the routes serving each  |
+| `GET /api/stations/{id}`  | One station with its official transfers and nearby bus stops          |
+| `GET /api/bus/stops`      | GeoJSON points for the bus stops, with the routes serving each        |
+| `GET /api/bus/stops/{id}` | One bus stop with nearby stops and subway stations                    |
+| `GET /api/lines`          | GeoJSON route lines, deduplicated and simplified from `shapes.txt`    |
 
 `/api/routes`, `/api/stations`, `/api/bus/stops` and `/api/lines` are cached in Redis under `nyc:v{version}:{name}`.
 Keys never expire.
