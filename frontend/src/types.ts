@@ -49,6 +49,8 @@ export interface Nearby {
   mode: Mode
   id: string
   name: string
+  lat: number
+  lon: number
   distance_m: number
   min_transfer_time: number
   route_ids: string[]
@@ -75,8 +77,36 @@ export interface BusStopDetail {
 
 export type PlaceDetail = (StationDetail | BusStopDetail) & { mode: Mode }
 
+/** A bus stop found by name search. */
+export interface StopHit {
+  id: string
+  name: string
+  lat: number
+  lon: number
+  route_ids: string[]
+}
+
+export interface Summary {
+  subway_routes: number
+  bus_routes: number
+  subway_stations: number
+  bus_stops: number
+}
+
+/**
+ * What is known about a place before its details have loaded. Bus stops are loaded on demand,
+ * so whatever selected one (a search result, a click, a nearby list) hands over this much.
+ */
+export interface PlacePreview {
+  name: string
+  lat: number
+  lon: number
+  route_ids: string[]
+}
+
 /** What is currently selected on the map. Subway and bus ids are separate id spaces. */
 export interface Selection {
   mode: Mode
   id: string
+  preview?: PlacePreview
 }

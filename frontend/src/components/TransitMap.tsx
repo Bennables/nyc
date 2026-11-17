@@ -1,4 +1,4 @@
-import type { ExpressionSpecification } from 'maplibre-gl'
+import type { ExpressionSpecification, Map as MaplibreMap } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import '../maplibre-worker'
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
@@ -7,14 +7,22 @@ import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
 import { useBasemapStyle } from '../basemap'
 import { MAP_COLORS, useSystemTheme } from '../theme'
-import type { BusStopProps, Mode, PlaceDetail, Selection, StationProps } from '../types'
+import type {
+  BusStopCollection,
+  BusStopProps,
+  LineCollection,
+  Mode,
+  PlaceDetail,
+  Selection,
+  StationProps,
+} from '../types'
+import { STOPS_MIN_ZOOM, type Viewport } from '../useBusStops'
 import type { TransitData } from '../useTransitData'
 import { Bullet } from './Bullet'
 
 const NYC_CENTER = { longitude: -73.96, latitude: 40.72, zoom: 10.4 }
 const MAX_BOUNDS: [number, number, number, number] = [-74.6, 40.3, -73.4, 41.1]
 const FONT = ['Montserrat Medium', 'Open Sans Regular', 'Noto Sans Regular']
-const ALL_LINES: ExpressionSpecification = ['has', 'route_id']
 const ROUND = { 'line-cap': 'round', 'line-join': 'round' } as const
 const show = (visible: boolean) => (visible ? 'visible' : 'none') as 'visible' | 'none'
 
@@ -26,6 +34,14 @@ interface Props {
   /** Loaded details for the selected place, used to draw its transfer and nearby links. */
   detail: PlaceDetail | null
   onSelect: (sel: Selection | null) => void
+  /** Bus stops loaded so far (they load by area as the map is moved), and a lookup by id. */
+  busStops: BusStopCollection
+  busStopById: ReadonlyMap<string, BusStopCollection['features'][number]>
+  /** Lines of the bus routes picked so far, and whether a picked route's line is still loading. */
+  busLines: LineCollection
+  busLinesPending: boolean
+  /** Called when the map settles, so the app can load the bus stops it now shows. */
+  onViewport: (view: Viewport) => void
 }
 
 interface Hover {
@@ -38,9 +54,20 @@ interface Hover {
 }
 
 const matchesActive = (ids: string[]): ExpressionSpecification => ['in', ['get', 'route_id'], ['literal', ids]]
-const modeIs = (mode: Mode): ExpressionSpecification => ['==', ['get', 'mode'], mode]
 
-export function TransitMap({ data, layers, activeRoutes, selection, detail, onSelect }: Props) {
+export function TransitMap({
+  data,
+  layers,
+  activeRoutes,
+  selection,
+  detail,
+  onSelect,
+  busStops,
+  busStopById,
+  busLines,
+  busLinesPending,
+  onViewport,
+}: Props) {
   const mapRef = useRef<MapRef>(null)
   const theme = useSystemTheme()
   const basemap = useBasemapStyle(theme)
@@ -50,7 +77,6 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
 
   const routeById = useMemo(() => new Map(data.routes.map((r) => [r.id, r])), [data.routes])
   const stationById = useMemo(() => new Map(data.stations.features.map((f) => [f.properties.id, f])), [data.stations])
-  const busStopById = useMemo(() => new Map(data.busStops.features.map((f) => [f.properties.id, f])), [data.busStops])
   const active = useMemo(() => [...activeRoutes], [activeRoutes])
   const filtering = active.length > 0
 
@@ -65,8 +91,9 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
       return
     }
     hadFilter.current = true
+    if (busLinesPending) return // fit once, when every picked route's line has arrived
     let [w, s, e, n] = [Infinity, Infinity, -Infinity, -Infinity]
-    for (const f of data.lines.features) {
+    for (const f of [...data.lines.features, ...busLines.features]) {
       if (!activeRoutes.has(f.properties.route_id)) continue
       for (const [lon, lat] of f.geometry.coordinates) {
         w = Math.min(w, lon)
@@ -85,22 +112,27 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
         maxZoom: 13,
       },
     )
-  }, [activeRoutes, filtering, data.lines])
+  }, [activeRoutes, filtering, data.lines, busLines, busLinesPending])
 
   // Fly to the selected station or stop.
   useEffect(() => {
     if (!selection) return
-    const f = (selection.mode === 'subway' ? stationById : busStopById).get(selection.id)
     const map = mapRef.current
-    if (!f || !map) return
+    const center: [number, number] | null =
+      selection.mode === 'subway'
+        ? ((stationById.get(selection.id)?.geometry.coordinates as [number, number]) ?? null)
+        : selection.preview
+          ? [selection.preview.lon, selection.preview.lat]
+          : null
+    if (!center || !map) return
     const wide = window.innerWidth > 720
     map.flyTo({
-      center: f.geometry.coordinates as [number, number],
+      center,
       zoom: Math.max(map.getZoom(), selection.mode === 'subway' ? 13.5 : 15),
       duration: 800,
       padding: { left: wide ? 360 : 0, top: wide ? 0 : window.innerHeight * 0.4, bottom: 0, right: 0 },
     })
-  }, [selection, stationById, busStopById])
+  }, [selection, stationById])
 
   // Dashed lines from the selected place to its official transfers and to nearby stops.
   const links = useMemo<FeatureCollection<LineString, { kind: 'transfer' | 'nearby' }>>(() => {
@@ -119,22 +151,20 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
           if (to) add('transfer', to.geometry.coordinates as [number, number])
         }
       }
-      for (const n of detail.nearby) {
-        const to = (n.mode === 'subway' ? stationById : busStopById).get(n.id)
-        if (to) add('nearby', to.geometry.coordinates as [number, number])
-      }
+      for (const n of detail.nearby) add('nearby', [n.lon, n.lat])
     }
     return { type: 'FeatureCollection', features }
-  }, [detail, stationById, busStopById])
+  }, [detail, stationById])
 
   const placeOpacity: ExpressionSpecification | number = filtering
     ? ['case', ['any', ...active.map((r): ExpressionSpecification => ['in', r, ['get', 'route_ids']])], 1, 0.2]
     : 1
 
-  // Filters for one mode's lines: the highlighted routes, and (when filtering) everything else, dimmed.
-  const activeLines = (mode: Mode): ExpressionSpecification =>
-    filtering ? ['all', modeIs(mode), matchesActive(active)] : ['all', modeIs(mode), ALL_LINES]
-  const dimLines = (mode: Mode): ExpressionSpecification => ['all', modeIs(mode), ['!', matchesActive(active)]]
+  // Subway lines: the highlighted routes (all of them when nothing is picked), and, while
+  // filtering, everything else dimmed. Bus lines are loaded only for picked routes.
+  const subwayLines: ExpressionSpecification = filtering ? matchesActive(active) : ['has', 'route_id']
+  const dimmedSubwayLines: ExpressionSpecification = ['!', matchesActive(active)]
+  const pickedBusLines: ExpressionSpecification = matchesActive(active)
 
   const interactiveLayerIds = [layers.subway && 'stations', layers.bus && 'bus-stops'].filter(
     (id): id is string => !!id,
@@ -144,7 +174,11 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
     const f = e.features?.[0]
     if (!f) return onSelect(null)
     const mode: Mode = f.layer.id === 'bus-stops' ? 'bus' : 'subway'
-    onSelect({ mode, id: (f.properties as StationProps | BusStopProps).id })
+    const props = f.properties as StationProps | BusStopProps
+    if (mode === 'subway') return onSelect({ mode, id: props.id })
+    const [lon, lat] = (f.geometry as Point).coordinates
+    const routeIds = busStopById.get(props.id)?.properties.route_ids ?? []
+    onSelect({ mode, id: props.id, preview: { name: props.name, lat, lon, route_ids: routeIds } })
   }
 
   const handleMove = (e: MapLayerMouseEvent) => {
@@ -164,6 +198,28 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
 
   const hoverIsSelected = hover && selection?.mode === hover.mode && selection.id === hover.id
 
+  // Tell the app where the map is, so it can load the bus stops in view. The latest callback is
+  // kept in a ref so the map's own events never hold a stale one.
+  const onViewportRef = useRef(onViewport)
+  useEffect(() => {
+    onViewportRef.current = onViewport
+  })
+  const reportViewport = (map: MaplibreMap) => {
+    const b = map.getBounds()
+    onViewportRef.current({
+      west: b.getWest(),
+      south: b.getSouth(),
+      east: b.getEast(),
+      north: b.getNorth(),
+      zoom: map.getZoom(),
+    })
+  }
+  // Turning the bus layer on while zoomed in must load what is already on screen.
+  useEffect(() => {
+    const map = mapRef.current?.getMap()
+    if (layers.bus && map) reportViewport(map)
+  }, [layers.bus])
+
   // Wait for the simplified basemap so the map never flashes the full-detail one first.
   if (!basemap) return <div className="map-loading" aria-hidden />
 
@@ -178,6 +234,8 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
       onClick={handleClick}
       onMouseMove={handleMove}
       onMouseLeave={() => setHover(null)}
+      onLoad={(e) => reportViewport(e.target)}
+      onMoveEnd={(e) => reportViewport(e.target)}
       cursor={hover ? 'pointer' : ''}
       attributionControl={{ compact: true }}
       style={{ position: 'absolute', inset: 0 }}
@@ -186,46 +244,37 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
 
       {/* Every layer stays mounted and is shown or hidden with `visibility`. Mounting and
           unmounting layers would re-append them to the top of MapLibre's stack and scramble the
-          drawing order. Bus lines come first so the subway always sits on top of them. */}
-      <Source id="lines" type="geojson" data={data.lines}>
-        <Layer
-          id="bus-lines-dim"
-          type="line"
-          layout={{ ...ROUND, visibility: show(layers.bus && filtering) }}
-          filter={dimLines('bus')}
-          paint={{
-            'line-color': ['get', 'color'],
-            'line-opacity': 0.12,
-            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 12, 1, 15, 2.5],
-          }}
-        />
+          drawing order. Bus lines come first so the subway always sits on top of them. Both line
+          sources must stay declared in this order. */}
+      <Source id="bus-lines" type="geojson" data={busLines}>
         <Layer
           id="bus-lines-casing"
           type="line"
           layout={{ ...ROUND, visibility: show(layers.bus) }}
-          filter={activeLines('bus')}
+          filter={pickedBusLines}
           paint={{
             'line-color': colors.busCasing,
-            'line-opacity': filtering ? 1 : 0.85,
-            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 2.8, 15, 5.5],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.2, 12, 3.6, 15, 6.5],
           }}
         />
         <Layer
           id="bus-lines"
           type="line"
           layout={{ ...ROUND, visibility: show(layers.bus) }}
-          filter={activeLines('bus')}
+          filter={pickedBusLines}
           paint={{
             'line-color': ['get', 'color'],
-            'line-opacity': filtering ? 1 : 0.8,
-            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 12, 1.4, 15, 3],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.2, 12, 2.2, 15, 4],
           }}
         />
+      </Source>
+
+      <Source id="lines" type="geojson" data={data.lines}>
         <Layer
           id="lines-dim"
           type="line"
           layout={{ ...ROUND, visibility: show(layers.subway && filtering) }}
-          filter={dimLines('subway')}
+          filter={dimmedSubwayLines}
           paint={{
             'line-color': ['get', 'color'],
             'line-opacity': 0.18,
@@ -236,7 +285,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
           id="lines-casing"
           type="line"
           layout={{ ...ROUND, visibility: show(layers.subway) }}
-          filter={activeLines('subway')}
+          filter={subwayLines}
           paint={{
             'line-color': colors.casing,
             'line-opacity': 1,
@@ -247,7 +296,7 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
           id="lines-colored"
           type="line"
           layout={{ ...ROUND, visibility: show(layers.subway) }}
-          filter={activeLines('subway')}
+          filter={subwayLines}
           paint={{
             'line-color': ['get', 'color'],
             'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 5, 15, 9],
@@ -255,14 +304,14 @@ export function TransitMap({ data, layers, activeRoutes, selection, detail, onSe
         />
       </Source>
 
-      <Source id="bus-stops" type="geojson" data={data.busStops}>
+      <Source id="bus-stops" type="geojson" data={busStops}>
         <Layer
               id="bus-stops"
               type="circle"
               layout={{ visibility: show(layers.bus) }}
-                            minzoom={12.5}
+                            minzoom={STOPS_MIN_ZOOM}
               paint={{
-                'circle-radius': ['interpolate', ['linear'], ['zoom'], 12.5, 1.75, 15, 3.5, 17, 6],
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 2, 15, 3.5, 17, 6],
                 'circle-color': colors.busStopFill,
                 'circle-stroke-color': colors.busStopStroke,
                 'circle-stroke-width': 1,

@@ -9,11 +9,23 @@ interface Props {
   onToggleLayer: (mode: Mode) => void
   onToggle: (id: string) => void
   onClear: () => void
+  /** Picked bus routes whose line is still being fetched, or could not be. */
+  loading: ReadonlySet<string>
+  failed: ReadonlySet<string>
 }
 
 const LAYER_LABEL: Record<Mode, string> = { subway: 'Subway', bus: 'Bus' }
 
-export function RouteFilter({ routes, layers, active, onToggleLayer, onToggle, onClear }: Props) {
+export function RouteFilter({
+  routes,
+  layers,
+  active,
+  onToggleLayer,
+  onToggle,
+  onClear,
+  loading,
+  failed,
+}: Props) {
   // Every group, subway included, starts collapsed to keep the sidebar short. A group holding a
   // highlighted route still shows open, so a route chosen from search or a stop panel is never hidden.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
@@ -109,6 +121,8 @@ export function RouteFilter({ routes, layers, active, onToggleLayer, onToggle, o
               <Bullet route={single} size={20} /> {single.long_name}
             </div>
             {single.description && <p>{single.description}</p>}
+            {loading.has(single.id) && <p className="muted">Loading the route's line...</p>}
+            {failed.has(single.id) && <p className="error">Could not load this route's line. Pick it again to retry.</p>}
           </div>
         )}
       </section>

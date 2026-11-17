@@ -107,7 +107,16 @@ export function StationPanel({ name, routeIds, kind, detail, routes, onSelectPla
           <ul className="transfer-list">
             {visibleNearby.map((n) => (
               <li key={`${n.mode}-${n.id}`}>
-                <button type="button" onClick={() => onSelectPlace({ mode: n.mode, id: n.id })}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectPlace({
+                      mode: n.mode,
+                      id: n.id,
+                      preview: { name: n.name, lat: n.lat, lon: n.lon, route_ids: n.route_ids },
+                    })
+                  }
+                >
                   <span className="bullet-row transfer-bullets">{bullets(n.route_ids, 22, MAX_BULLETS)}</span>
                   <span className="transfer-main">
                     <span className="result-name">{n.name}</span>

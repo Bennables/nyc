@@ -1,3 +1,6 @@
+/** Bus colors are toned down so the subway, drawn in the MTA's full colors, stays the focus. */
+export const BUS_MUTE = 0.35
+
 /** Reduce a hex color's saturation by `amount` (0 keeps it, 1 turns it grey), keeping its hue and lightness. */
 export function mute(hex: string, amount: number): string {
   const m = /^#([0-9a-f]{6})$/i.exec(hex)

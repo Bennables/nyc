@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import { mute } from './color'
-import type { BusStopCollection, LineCollection, Route, StationCollection } from './types'
+import { BUS_MUTE, mute } from './color'
+import type { LineCollection, Route, StationCollection, Summary } from './types'
 
+/** What the page needs to open. Bus stops and bus lines are not here: they load on request. */
 export interface TransitData {
   routes: Route[]
   stations: StationCollection
-  busStops: BusStopCollection
+  /** Subway lines only. */
   lines: LineCollection
+  summary: Summary
 }
 
 export type DataState =
@@ -15,22 +17,9 @@ export type DataState =
   | { status: 'error'; message: string }
   | { status: 'ready'; data: TransitData }
 
-/** Bus colors are toned down so the subway, drawn in the MTA's full colors, stays the focus. */
-const BUS_MUTE = 0.35
-
-function muteBus(routes: Route[], lines: LineCollection): { routes: Route[]; lines: LineCollection } {
-  const colorOf = new Map<string, string>()
-  const muted = routes.map((r) => {
-    if (r.mode !== 'bus') return r
-    const color = mute(r.color, BUS_MUTE)
-    colorOf.set(r.id, color)
-    return { ...r, color }
-  })
-  const features = lines.features.map((f) => {
-    const color = colorOf.get(f.properties.route_id)
-    return color ? { ...f, properties: { ...f.properties, color } } : f
-  })
-  return { routes: muted, lines: { ...lines, features } }
+/** The route chips use the toned-down bus colors too. */
+function muteBusRoutes(routes: Route[]): Route[] {
+  return routes.map((r) => (r.mode === 'bus' ? { ...r, color: mute(r.color, BUS_MUTE) } : r))
 }
 
 // One load shared by every caller. React's development mode runs effects twice on purpose, and
@@ -39,11 +28,13 @@ function muteBus(routes: Route[], lines: LineCollection): { routes: Route[]; lin
 let loading: Promise<TransitData> | null = null
 
 function loadTransitData(): Promise<TransitData> {
-  loading ??= Promise.all([api.routes(), api.stations(), api.busStops(), api.lines()])
-    .then(([routes, stations, busStops, lines]) => {
-      const muted = muteBus(routes, lines)
-      return { routes: muted.routes, stations, busStops, lines: muted.lines }
-    })
+  loading ??= Promise.all([api.routes(), api.stations(), api.subwayLines(), api.summary()])
+    .then(([routes, stations, lines, summary]) => ({
+      routes: muteBusRoutes(routes),
+      stations,
+      lines,
+      summary,
+    }))
     .catch((e: unknown) => {
       loading = null
       throw e

@@ -5,6 +5,8 @@ import { StationPanel } from './components/StationPanel'
 import { StationSearch } from './components/StationSearch'
 import { TransitMap } from './components/TransitMap'
 import type { Mode, PlaceDetail, Selection } from './types'
+import { useBusLines } from './useBusLines'
+import { useBusStops } from './useBusStops'
 import { useTransitData } from './useTransitData'
 
 const nf = new Intl.NumberFormat('en-US')
@@ -36,11 +38,22 @@ export default function App() {
   const data = state.status === 'ready' ? state.data : null
   const routeById = useMemo(() => new Map(data?.routes.map((r) => [r.id, r])), [data])
 
+  // Bus stops and bus lines are fetched when the map or the user asks for them.
+  const busStops = useBusStops()
+  const busLines = useBusLines(activeRoutes, routeById)
+
+  // What the panel shows at once. A bus stop is not in the page's data, so it comes from what
+  // selected it (a search result, a click or a nearby list) until its details arrive.
   const selected = useMemo(() => {
     if (!data || !selection) return null
-    const features = selection.mode === 'subway' ? data.stations.features : data.busStops.features
-    return features.find((f) => f.properties.id === selection.id)?.properties ?? null
-  }, [data, selection])
+    if (selection.mode === 'subway') {
+      const s = data.stations.features.find((f) => f.properties.id === selection.id)?.properties
+      return s ? { name: s.name, routeIds: s.route_ids } : null
+    }
+    const stop = detail ?? selection.preview ?? busStops.byId.get(selection.id)?.properties
+    if (!stop) return null
+    return { name: stop.name, routeIds: 'route_ids' in stop ? stop.route_ids : [] }
+  }, [data, selection, detail, busStops.byId])
 
   const showLayer = (mode: Mode) => setLayers((prev) => (prev[mode] ? prev : { ...prev, [mode]: true }))
 
@@ -82,8 +95,8 @@ export default function App() {
           <h1>NYC Transit</h1>
           {data && (
             <p className="muted">
-              {nf.format(data.stations.features.length)} subway stations ·{' '}
-              {nf.format(data.busStops.features.length)} bus stops · {data.routes.length} routes
+              {nf.format(data.summary.subway_stations)} subway stations ·{' '}
+              {nf.format(data.summary.bus_stops)} bus stops · {data.routes.length} routes
             </p>
           )}
         </header>
@@ -105,7 +118,7 @@ export default function App() {
                 key={`${selection.mode}-${selection.id}`}
                 kind={selection.mode === 'bus' ? 'bus' : 'station'}
                 name={selected.name}
-                routeIds={selected.route_ids}
+                routeIds={selected.routeIds}
                 detail={detail}
                 routes={routeById}
                 onSelectPlace={select}
@@ -120,6 +133,8 @@ export default function App() {
               onToggleLayer={toggleLayer}
               onToggle={toggleRoute}
               onClear={() => setActiveRoutes(new Set())}
+              loading={busLines.loading}
+              failed={busLines.failed}
             />
           </>
         )}
@@ -133,6 +148,11 @@ export default function App() {
           selection={selection}
           detail={detail}
           onSelect={select}
+          busStops={busStops.stops}
+          busStopById={busStops.byId}
+          busLines={busLines.lines}
+          busLinesPending={busLines.loading.size > 0}
+          onViewport={(view) => layers.bus && busStops.request(view)}
         />
       )}
     </div>
