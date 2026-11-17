@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.2.9
+Version: 0.2.10
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -591,13 +591,15 @@ The application connects as `nyc_transit` only.
 
 ### 10.3 Configuration
 
-| Setting        | Source        | Purpose                                    |
-| -------------- | ------------- | ------------------------------------------ |
-| `DATABASE_URL` | env or `.env` | Required                                   |
-| `REDIS_URL`    | env or `.env` | Optional. No caching if absent             |
-| `DB_SCHEMA`    | env           | Isolates data in one schema. Used by tests |
-| `CACHE_PREFIX` | env           | Redis key prefix. Default `nyc`            |
-| `API_TARGET`   | frontend env  | Backend URL for the dev proxy              |
+| Setting        | Source                 | Purpose                                    |
+| -------------- | ---------------------- | ------------------------------------------ |
+| `DATABASE_URL` | env or `.env`          | Required                                   |
+| `REDIS_URL`    | env or `.env`          | Optional. No caching if absent             |
+| `DB_SCHEMA`    | env                    | Isolates data in one schema. Used by tests |
+| `CACHE_PREFIX` | env                    | Redis key prefix. Default `nyc`            |
+| `API_TARGET`   | env or `frontend/.env` | Backend URL for the dev proxy              |
+
+Both `backend/.env.example` and `frontend/.env.example` document every setting, and a variable set in the shell overrides the `.env` file.
 
 The loader reads the feed folders from the repo root by default and accepts `--subway-dir`, a repeatable `--bus-dir` (earlier folders win where feeds overlap) and `--workers`.
 Bus folders that do not exist are skipped with a message, and with none present it loads the subway only.

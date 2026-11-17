@@ -54,8 +54,13 @@ The backend uses two existing Docker containers instead of defining its own.
 | Postgres 18 | `pg5433`      | 5433      | Holds a dedicated `nyc_transit` database and role. Other databases in the container are never touched. |
 | Redis Stack | `redis-stack` | 6380      | Response cache. RedisInsight is on http://localhost:8001. Keys are prefixed `nyc:` because the instance is shared. |
 
-Connection settings live in `backend/.env` (gitignored).
-`backend/.env.example` shows the shape.
+Settings live in `.env` files, which are gitignored.
+Copy the example next to each and fill it in:
+
+- `backend/.env.example` lists the database and Redis settings, and marks which are optional.
+  `./scripts/init_db.sh` writes a working `backend/.env` for you.
+- `frontend/.env.example` has `API_TARGET`, the backend address the dev server forwards `/api` to.
+  A variable set in your shell overrides the `.env` file.
 
 ## First-time setup
 

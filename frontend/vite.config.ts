@@ -1,11 +1,15 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 
-const API_TARGET = process.env.API_TARGET ?? 'http://127.0.0.1:8000'
+export default defineConfig(({ mode }) => {
+  // API_TARGET can come from the shell or from frontend/.env (see .env.example).
+  const env = loadEnv(mode, process.cwd(), '')
+  const apiTarget = env.API_TARGET ?? 'http://127.0.0.1:8000'
 
-export default defineConfig({
-  plugins: [react()],
-  worker: { format: 'es' },
-  server: { proxy: { '/api': API_TARGET } },
-  preview: { proxy: { '/api': API_TARGET } },
+  return {
+    plugins: [react()],
+    worker: { format: 'es' },
+    server: { proxy: { '/api': apiTarget } },
+    preview: { proxy: { '/api': apiTarget } },
+  }
 })
