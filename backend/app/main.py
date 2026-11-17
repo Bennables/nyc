@@ -107,6 +107,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             GEOJSON,
         )
 
+    @app.get("/api/bus/groups/{group}/lines")
+    def bus_group_lines(group: str, request: Request) -> Response:
+        """The line shapes of every route in one bus group, loaded when the group is opened."""
+        with request.app.state.pool.connection() as conn:
+            if not repo.is_bus_group(conn, group):
+                raise HTTPException(status_code=404, detail=f"Unknown bus group {group!r}")
+        return cached(
+            request,
+            f"bus-group-lines:{group}",
+            lambda conn: repo.bus_group_lines_geojson(conn, group),
+            GEOJSON,
+        )
+
     @app.get("/api/bus/stops/cells/{cell_x}/{cell_y}")
     def bus_stops_in_cell(cell_x: int, cell_y: int, request: Request) -> Response:
         """The bus stops in one grid cell (1/20 degree square, see migration 0002).

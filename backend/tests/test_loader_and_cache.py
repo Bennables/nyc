@@ -131,6 +131,8 @@ def test_cells_and_route_lines_are_cached_and_made_up_cells_are_not(
         assert json.loads(client.get(key)) == first  # the cell is stored under its own key
         c.get("/api/bus/routes/Q58/line")
         assert client.get(f"{prefix}:v{version}:bus-line:Q58")
+        c.get("/api/bus/groups/Queens local/lines")
+        assert client.get(f"{prefix}:v{version}:bus-group-lines:Queens local")
         before = set(client.scan_iter(match=f"{prefix}:v*"))
         for i in range(25):  # cells nobody has stops in must not create cache entries
             assert c.get(f"/api/bus/stops/cells/{9000 + i}/{9000 + i}").json()["features"] == []

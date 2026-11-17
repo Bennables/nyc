@@ -89,6 +89,23 @@ def test_bus_route_line_rejects_subway_and_unknown_routes(client):
     assert client.get("/api/bus/routes/nope/line").status_code == 404
 
 
+def test_bus_group_lines_cover_every_route_in_the_group(client):
+    routes = client.get("/api/routes").json()
+    group = "Queens local"
+    expected = {r["id"] for r in routes if r["group"] == group}
+    assert expected
+    fc = client.get(f"/api/bus/groups/{group}/lines").json()
+    assert {f["properties"]["route_id"] for f in fc["features"]} == expected
+    assert all(f["properties"]["mode"] == "bus" for f in fc["features"])
+
+
+def test_bus_group_lines_reject_subway_and_unknown_groups(client):
+    routes = client.get("/api/routes").json()
+    subway_group = next(r["group"] for r in routes if r["id"] == "A")
+    assert client.get(f"/api/bus/groups/{subway_group}/lines").status_code == 404
+    assert client.get("/api/bus/groups/nope/lines").status_code == 404
+
+
 def _cells(loaded_settings):
     """Every grid cell that holds bus stops, read straight from the database."""
     with psycopg.connect(
@@ -227,6 +244,7 @@ def test_unknown_ids_404(client):
         "/api/summary",
         "/api/subway/lines",
         "/api/bus/routes/Q58/line",
+        "/api/bus/groups/Queens local/lines",
     ],
 )
 def test_cached_endpoints_revalidate_with_etag(client, path):

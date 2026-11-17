@@ -146,6 +146,27 @@ def bus_route_lines_geojson(conn: psycopg.Connection, route_id: str) -> dict[str
     )
 
 
+def is_bus_group(conn: psycopg.Connection, group: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM route WHERE route_group = %s AND mode = 'bus' LIMIT 1", (group,)
+        ).fetchone()
+        is not None
+    )
+
+
+def bus_group_lines_geojson(conn: psycopg.Connection, group: str) -> dict[str, Any]:
+    """The line shapes of every route in one bus group (for example "Queens local")."""
+    return _lines_geojson(
+        conn.execute(
+            "SELECT l.route_id, r.mode, r.color, l.coords FROM line l "
+            "JOIN route r ON r.id = l.route_id WHERE r.mode = 'bus' AND r.route_group = %s "
+            "ORDER BY r.sort_order, l.id",
+            (group,),
+        ).fetchall()
+    )
+
+
 def _nearby(conn: psycopg.Connection, mode: str, place_id: str) -> list[NearbyOut]:
     ids = _ROUTE_IDS.format(mode="l.to_mode", id="l.to_id")
     rows = conn.execute(
