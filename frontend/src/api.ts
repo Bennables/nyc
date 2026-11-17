@@ -26,6 +26,8 @@ export const api = {
   // Loaded on request: bus data is large, so it is fetched only when the user needs it.
   busRouteLine: (routeId: string, signal?: AbortSignal) =>
     get<LineCollection>(`/api/bus/routes/${encodeURIComponent(routeId)}/line`, signal),
+  busGroupLines: (group: string, signal?: AbortSignal) =>
+    get<LineCollection>(`/api/bus/groups/${encodeURIComponent(group)}/lines`, signal),
   busStopCell: (cellX: number, cellY: number, signal?: AbortSignal) =>
     get<BusStopCollection>(`/api/bus/stops/cells/${cellX}/${cellY}`, signal),
   searchStops: (query: string, signal?: AbortSignal) =>

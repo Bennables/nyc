@@ -39,6 +39,8 @@ interface Props {
   busStopById: ReadonlyMap<string, BusStopCollection['features'][number]>
   /** Lines of the bus routes picked so far, and whether a picked route's line is still loading. */
   busLines: LineCollection
+  /** Bus routes whose lines are drawn. */
+  shownBusRoutes: ReadonlySet<string>
   busLinesPending: boolean
   /** Called when the map settles, so the app can load the bus stops it now shows. */
   onViewport: (view: Viewport) => void
@@ -65,6 +67,7 @@ export function TransitMap({
   busStops,
   busStopById,
   busLines,
+  shownBusRoutes,
   busLinesPending,
   onViewport,
 }: Props) {
@@ -161,10 +164,10 @@ export function TransitMap({
     : 1
 
   // Subway lines: the highlighted routes (all of them when nothing is picked), and, while
-  // filtering, everything else dimmed. Bus lines are loaded only for picked routes.
+  // filtering, everything else dimmed. Bus lines are drawn only for the routes in `shownBusRoutes`.
   const subwayLines: ExpressionSpecification = filtering ? matchesActive(active) : ['has', 'route_id']
   const dimmedSubwayLines: ExpressionSpecification = ['!', matchesActive(active)]
-  const pickedBusLines: ExpressionSpecification = matchesActive(active)
+  const pickedBusLines: ExpressionSpecification = matchesActive([...shownBusRoutes])
 
   const interactiveLayerIds = [layers.subway && 'stations', layers.bus && 'bus-stops'].filter(
     (id): id is string => !!id,

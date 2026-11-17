@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { Mode, Route } from '../types'
 import { Bullet } from './Bullet'
 
@@ -12,6 +12,11 @@ interface Props {
   /** Picked bus routes whose line is still being fetched, or could not be. */
   loading: ReadonlySet<string>
   failed: ReadonlySet<string>
+  /** Groups the user has opened. Opening a bus group loads and draws all of its lines. */
+  openGroups: ReadonlySet<string>
+  onToggleGroup: (group: string, open: boolean) => void
+  /** Bus groups whose lines are being fetched. */
+  loadingGroups: ReadonlySet<string>
 }
 
 const LAYER_LABEL: Record<Mode, string> = { subway: 'Subway', bus: 'Bus' }
@@ -25,10 +30,12 @@ export function RouteFilter({
   onClear,
   loading,
   failed,
+  openGroups,
+  onToggleGroup,
+  loadingGroups,
 }: Props) {
   // Every group, subway included, starts collapsed to keep the sidebar short. A group holding a
   // highlighted route still shows open, so a route chosen from search or a stop panel is never hidden.
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
 
   // Routes arrive ordered (subway first, then bus by borough); keep groups in that order.
   const groups = useMemo(() => {
@@ -95,20 +102,12 @@ export function RouteFilter({
               <details
                 key={group}
                 className="route-group"
-                open={opened.has(group) || hasActive}
-                onToggle={(e) => {
-                  const isOpen = e.currentTarget.open
-                  setOpened((prev) => {
-                    if (prev.has(group) === isOpen) return prev
-                    const next = new Set(prev)
-                    if (isOpen) next.add(group)
-                    else next.delete(group)
-                    return next
-                  })
-                }}
+                open={openGroups.has(group) || hasActive}
+                onToggle={(e) => onToggleGroup(group, e.currentTarget.open)}
               >
                 <summary>
                   {group} <span className="muted">{rs.length}</span>
+                  {loadingGroups.has(group) && <span className="muted"> · loading lines...</span>}
                 </summary>
                 <div className="route-grid">{rs.map(chip)}</div>
               </details>

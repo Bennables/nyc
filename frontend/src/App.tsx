@@ -15,6 +15,7 @@ export default function App() {
   const state = useTransitData()
   const [layers, setLayers] = useState<Record<Mode, boolean>>({ subway: true, bus: true })
   const [activeRoutes, setActiveRoutes] = useState<ReadonlySet<string>>(new Set())
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set())
   const [selection, setSelection] = useState<Selection | null>(null)
   const [loaded, setLoaded] = useState<PlaceDetail | null>(null)
 
@@ -40,7 +41,26 @@ export default function App() {
 
   // Bus stops and bus lines are fetched when the map or the user asks for them.
   const busStops = useBusStops()
-  const busLines = useBusLines(activeRoutes, routeById)
+  // Hidden bus layers load nothing, whatever groups are open.
+  const busGroupsOpen = useMemo(() => (layers.bus ? openGroups : new Set<string>()), [layers.bus, openGroups])
+  const busLines = useBusLines(activeRoutes, busGroupsOpen, routeById)
+
+  // The bus lines to draw: the picked routes, or, with nothing picked, every route in an open group.
+  const shownBusRoutes = useMemo(() => {
+    if (activeRoutes.size > 0) return activeRoutes
+    const shown = new Set<string>()
+    for (const r of routeById.values()) if (r.mode === 'bus' && busGroupsOpen.has(r.group)) shown.add(r.id)
+    return shown
+  }, [activeRoutes, busGroupsOpen, routeById])
+
+  const toggleGroup = (group: string, open: boolean) =>
+    setOpenGroups((prev) => {
+      if (prev.has(group) === open) return prev
+      const next = new Set(prev)
+      if (open) next.add(group)
+      else next.delete(group)
+      return next
+    })
 
   // What the panel shows at once. A bus stop is not in the page's data, so it comes from what
   // selected it (a search result, a click or a nearby list) until its details arrive.
@@ -135,6 +155,9 @@ export default function App() {
               onClear={() => setActiveRoutes(new Set())}
               loading={busLines.loading}
               failed={busLines.failed}
+              openGroups={openGroups}
+              onToggleGroup={toggleGroup}
+              loadingGroups={busLines.loadingGroups}
             />
           </>
         )}
@@ -151,6 +174,7 @@ export default function App() {
           busStops={busStops.stops}
           busStopById={busStops.byId}
           busLines={busLines.lines}
+          shownBusRoutes={shownBusRoutes}
           busLinesPending={busLines.loading.size > 0}
           onViewport={(view) => layers.bus && busStops.request(view)}
         />
