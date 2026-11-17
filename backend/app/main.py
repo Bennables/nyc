@@ -7,13 +7,13 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 
 from . import repo
 from .cache import ResponseCache, make_client
 from .db import make_pool
-from .schemas import BusStopOut, RouteOut, StationOut
+from .schemas import BusStopOut, RouteOut, StationOut, StopHit
 from .settings import Settings
 
 log = logging.getLogger("uvicorn.error")
@@ -84,13 +84,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def stations_geojson(request: Request) -> Response:
         return cached(request, "stations", repo.stations_geojson, GEOJSON)
 
-    @app.get("/api/bus/stops")
-    def bus_stops_geojson(request: Request) -> Response:
-        return cached(request, "bus-stops", repo.bus_stops_geojson, GEOJSON)
+    @app.get("/api/summary")
+    def summary(request: Request) -> Response:
+        return cached(request, "summary", repo.summary, "application/json")
 
-    @app.get("/api/lines")
-    def lines_geojson(request: Request) -> Response:
-        return cached(request, "lines", repo.lines_geojson, GEOJSON)
+    @app.get("/api/subway/lines")
+    def subway_lines(request: Request) -> Response:
+        return cached(request, "subway-lines", repo.subway_lines_geojson, GEOJSON)
+
+    # Bus data is loaded on request, so a page load does not carry thousands of stops and lines.
+
+    @app.get("/api/bus/routes/{route_id}/line")
+    def bus_route_line(route_id: str, request: Request) -> Response:
+        """The line shapes of one bus route, loaded when the user picks the route."""
+        with request.app.state.pool.connection() as conn:
+            if not repo.is_bus_route(conn, route_id):
+                raise HTTPException(status_code=404, detail=f"Unknown bus route {route_id!r}")
+        return cached(
+            request,
+            f"bus-line:{route_id}",
+            lambda conn: repo.bus_route_lines_geojson(conn, route_id),
+            GEOJSON,
+        )
+
+    @app.get("/api/bus/stops/cells/{cell_x}/{cell_y}")
+    def bus_stops_in_cell(cell_x: int, cell_y: int, request: Request) -> Response:
+        """The bus stops in one grid cell (1/20 degree square, see migration 0002).
+
+        Cells are fixed, so every client asks for the same ones and Redis can keep each. Cells
+        outside the area that has stops are answered as empty without being stored, so requests
+        for made-up cells cannot fill the cache.
+        """
+        extent_body = request.app.state.cache.get_or_build(
+            "bus-cell-extent", lambda: _extent_json(request)
+        )
+        extent = json.loads(extent_body)
+        inside = (
+            extent is not None
+            and extent["min_x"] <= cell_x <= extent["max_x"]
+            and extent["min_y"] <= cell_y <= extent["max_y"]
+        )
+        if not inside:
+            empty = {"type": "FeatureCollection", "features": []}
+            return Response(
+                _dump(empty), media_type=GEOJSON, headers={"Cache-Control": CACHE_CONTROL}
+            )
+        return cached(
+            request,
+            f"bus-cell:{cell_x}:{cell_y}",
+            lambda conn: repo.bus_stops_cell_geojson(conn, cell_x, cell_y),
+            GEOJSON,
+        )
+
+    def _extent_json(request: Request) -> bytes:
+        with request.app.state.pool.connection() as conn:
+            return _dump(repo.bus_cell_extent(conn))
+
+    @app.get("/api/search/stops", response_model=list[StopHit])
+    def search_stops(
+        request: Request,
+        q: str = Query(min_length=2, max_length=60),
+        limit: int = Query(8, ge=1, le=20),
+    ) -> list[StopHit]:
+        """Bus stops by name. Stops are not all in the browser, so the server searches them."""
+        with request.app.state.pool.connection() as conn:
+            return repo.search_bus_stops(conn, q, limit)
 
     @app.get("/api/stations/{station_id}", response_model=StationOut)
     def get_station(station_id: str, request: Request, response: Response) -> StationOut:

@@ -6,7 +6,7 @@ from typing import Any
 
 import psycopg
 
-from .schemas import BusStopOut, NearbyOut, RouteOut, StationOut, TransferOut
+from .schemas import BusStopOut, NearbyOut, RouteOut, StationOut, StopHit, SummaryOut, TransferOut
 
 # Route ids serving a place, in display order. `{mode}`/`{id}` are SQL expressions, not user input.
 _ROUTE_IDS = (
@@ -54,19 +54,58 @@ def stations_geojson(conn: psycopg.Connection) -> dict[str, Any]:
     return _points(rows, ("has_transfers",))
 
 
-def bus_stops_geojson(conn: psycopg.Connection) -> dict[str, Any]:
+CELLS_PER_DEGREE = 20  # must match migration 0002_bus_stop_cells.sql
+
+
+def bus_stops_cell_geojson(conn: psycopg.Connection, cell_x: int, cell_y: int) -> dict[str, Any]:
+    """The bus stops inside one grid cell (see migration 0002), as GeoJSON points."""
     ids = _ROUTE_IDS.format(mode="'bus'", id="b.id")
     rows = conn.execute(
-        f"SELECT b.id, b.name, b.lat, b.lon, {ids} AS route_ids FROM bus_stop b ORDER BY b.id"
+        f"SELECT b.id, b.name, b.lat, b.lon, {ids} AS route_ids FROM bus_stop b "
+        "WHERE b.cell_x = %s AND b.cell_y = %s ORDER BY b.id",
+        (cell_x, cell_y),
     ).fetchall()
     return _points(rows, ())
 
 
-def lines_geojson(conn: psycopg.Connection) -> dict[str, Any]:
+def bus_cell_extent(conn: psycopg.Connection) -> dict[str, int] | None:
+    """The smallest and largest cell indexes that hold bus stops, or None if there are none."""
+    row = conn.execute(
+        "SELECT min(cell_x) AS min_x, max(cell_x) AS max_x, min(cell_y) AS min_y, "
+        "max(cell_y) AS max_y FROM bus_stop"
+    ).fetchone()
+    return row if row and row["min_x"] is not None else None
+
+
+def _like(text: str) -> str:
+    """Escape LIKE wildcards so a search for '50%' means those characters."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_bus_stops(conn: psycopg.Connection, query: str, limit: int) -> list[StopHit]:
+    """Stops whose name contains `query`, names that start with it first."""
+    q = _like(query.strip().lower())
+    ids = _ROUTE_IDS.format(mode="'bus'", id="b.id")
     rows = conn.execute(
-        "SELECT l.route_id, r.mode, r.color, l.coords FROM line l "
-        "JOIN route r ON r.id = l.route_id ORDER BY l.id"
+        f"SELECT b.id, b.name, b.lat, b.lon, {ids} AS route_ids FROM bus_stop b "
+        "WHERE lower(b.name) LIKE %(contains)s "
+        "ORDER BY (lower(b.name) LIKE %(prefix)s) DESC, b.name, b.id LIMIT %(limit)s",
+        {"contains": f"%{q}%", "prefix": f"{q}%", "limit": limit},
     ).fetchall()
+    return [StopHit(**r) for r in rows]
+
+
+def summary(conn: psycopg.Connection) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT (SELECT count(*) FROM route WHERE mode = 'subway') AS subway_routes, "
+        "(SELECT count(*) FROM route WHERE mode = 'bus') AS bus_routes, "
+        "(SELECT count(*) FROM subway_station) AS subway_stations, "
+        "(SELECT count(*) FROM bus_stop) AS bus_stops"
+    ).fetchone()
+    return SummaryOut(**row).model_dump()
+
+
+def _lines_geojson(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "type": "FeatureCollection",
         "features": [
@@ -80,10 +119,37 @@ def lines_geojson(conn: psycopg.Connection) -> dict[str, Any]:
     }
 
 
+def subway_lines_geojson(conn: psycopg.Connection) -> dict[str, Any]:
+    return _lines_geojson(
+        conn.execute(
+            "SELECT l.route_id, r.mode, r.color, l.coords FROM line l "
+            "JOIN route r ON r.id = l.route_id WHERE r.mode = 'subway' ORDER BY l.id"
+        ).fetchall()
+    )
+
+
+def is_bus_route(conn: psycopg.Connection, route_id: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM route WHERE id = %s AND mode = 'bus'", (route_id,)).fetchone()
+        is not None
+    )
+
+
+def bus_route_lines_geojson(conn: psycopg.Connection, route_id: str) -> dict[str, Any]:
+    """The line shapes of one bus route."""
+    return _lines_geojson(
+        conn.execute(
+            "SELECT l.route_id, r.mode, r.color, l.coords FROM line l "
+            "JOIN route r ON r.id = l.route_id WHERE l.route_id = %s ORDER BY l.id",
+            (route_id,),
+        ).fetchall()
+    )
+
+
 def _nearby(conn: psycopg.Connection, mode: str, place_id: str) -> list[NearbyOut]:
     ids = _ROUTE_IDS.format(mode="l.to_mode", id="l.to_id")
     rows = conn.execute(
-        f"SELECT l.to_mode AS mode, l.to_id AS id, p.name, l.distance_m, "
+        f"SELECT l.to_mode AS mode, l.to_id AS id, p.name, p.lat, p.lon, l.distance_m, "
         f"l.walk_seconds AS min_transfer_time, {ids} AS route_ids "
         "FROM proximity_link l JOIN place p ON p.mode = l.to_mode AND p.id = l.to_id "
         "WHERE l.from_mode = %s AND l.from_id = %s ORDER BY l.distance_m, p.name, l.to_id",

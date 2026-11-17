@@ -34,6 +34,8 @@ class NearbyOut(BaseModel):
     mode: Mode
     id: str
     name: str
+    lat: float
+    lon: float
     distance_m: float
     min_transfer_time: int  # seconds, same unit as the official transfers
     route_ids: list[str]
@@ -56,3 +58,20 @@ class BusStopOut(BaseModel):
     lon: float
     route_ids: list[str]
     nearby: list[NearbyOut]
+
+
+class StopHit(BaseModel):
+    """A bus stop found by name search."""
+
+    id: str
+    name: str
+    lat: float
+    lon: float
+    route_ids: list[str]
+
+
+class SummaryOut(BaseModel):
+    subway_routes: int
+    bus_routes: int
+    subway_stations: int
+    bus_stops: int

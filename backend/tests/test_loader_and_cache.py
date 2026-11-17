@@ -26,7 +26,9 @@ def test_subway_only_load_leaves_bus_tables_empty(base_settings, feeds_present):
         assert report.counts["bus_stop"] == 0 and report.counts["proximity_link"] == 0
         with TestClient(create_app(settings)) as c:
             assert {r["mode"] for r in c.get("/api/routes").json()} == {"subway"}
-            assert c.get("/api/bus/stops").json()["features"] == []
+            assert c.get("/api/bus/stops/cells/0/0").json()["features"] == []
+            assert c.get("/api/bus/routes/Q58/line").status_code == 404
+            assert c.get("/api/search/stops", params={"q": "av"}).json() == []
             assert c.get("/api/stations/A55").json()["nearby"] == []
     finally:
         cleanup(settings)
@@ -107,4 +109,51 @@ def test_api_works_when_redis_is_down(loaded_settings):
     down = loaded_settings.model_copy(update={"redis_url": "redis://127.0.0.1:1/0"})
     with TestClient(create_app(down)) as c:
         assert len(c.get("/api/routes").json()) > 300
-        assert len(c.get("/api/lines").json()["features"]) > 1000
+        assert len(c.get("/api/subway/lines").json()["features"]) > 100
+        assert c.get("/api/bus/routes/Q58/line").json()["features"]
+
+
+def test_cells_and_route_lines_are_cached_and_made_up_cells_are_not(
+    loaded_settings, redis_available
+):
+    client = redis.Redis.from_url(loaded_settings.redis_url)
+    prefix = loaded_settings.cache_prefix
+    with TestClient(create_app(loaded_settings)) as c:
+        cells = c.get("/api/summary")  # warm the version key
+        assert cells.status_code == 200
+        version = int(client.get(f"{prefix}:dataset_version"))
+        with psycopg.connect(
+            loaded_settings.database_url, options=f"-c search_path={loaded_settings.db_schema}"
+        ) as conn:
+            cx, cy = conn.execute("SELECT cell_x, cell_y FROM bus_stop LIMIT 1").fetchone()
+        first = c.get(f"/api/bus/stops/cells/{cx}/{cy}").json()
+        key = f"{prefix}:v{version}:bus-cell:{cx}:{cy}"
+        assert json.loads(client.get(key)) == first  # the cell is stored under its own key
+        c.get("/api/bus/routes/Q58/line")
+        assert client.get(f"{prefix}:v{version}:bus-line:Q58")
+        before = set(client.scan_iter(match=f"{prefix}:v*"))
+        for i in range(25):  # cells nobody has stops in must not create cache entries
+            assert c.get(f"/api/bus/stops/cells/{9000 + i}/{9000 + i}").json()["features"] == []
+        assert set(client.scan_iter(match=f"{prefix}:v*")) == before
+
+
+def test_reload_clears_cells_and_lines_from_the_previous_version(
+    base_settings, feeds_present, redis_available
+):
+    settings = new_settings(base_settings, "sweep")
+    client = redis.Redis.from_url(settings.redis_url)
+    try:
+        bus_dirs = [d for d in DEFAULT_BUS_DIRS if (d / "stops.txt").is_file()]
+        if not bus_dirs:
+            pytest.skip("no bus feeds present")
+        loader.run(settings, DEFAULT_GTFS_DIR, bus_dirs)
+        with TestClient(create_app(settings)) as c:
+            c.get("/api/bus/routes/Q58/line")
+            c.get("/api/subway/lines")
+        old = {k.decode() for k in client.scan_iter(match=f"{settings.cache_prefix}:v*")}
+        assert any("bus-line:Q58" in k for k in old)
+        report = loader.run(settings, DEFAULT_GTFS_DIR, bus_dirs)
+        assert report.stale_cache_keys_deleted == len(old)
+        assert not list(client.scan_iter(match=f"{settings.cache_prefix}:v*"))
+    finally:
+        cleanup(settings)
