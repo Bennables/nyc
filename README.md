@@ -15,7 +15,7 @@ The first iteration uses a pub/sub design for live data, which will later be mig
 
 - [docs/DESIGN.md](docs/DESIGN.md) is the current design of the whole system.
 - [docs/WHAT_CHANGED.md](docs/WHAT_CHANGED.md) is a log of the changes, newest first.
-- [docs/versions/](docs/versions/) holds the design as it stood at each earlier version, one file per version.
+- [docs/versions/](docs/versions/) holds a short file for each version listing the specific changes made in it.
 
 ## Data sources
 

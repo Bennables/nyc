@@ -1,9 +1,9 @@
 # NYC Transit - Design Document
 
-Version: 0.2.7
+Version: 0.2.8
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
-This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the design at each earlier version is kept in [versions/](versions/).
+This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
 Sections marked "Proposal" are ideas for later and are not decisions.
 
 ## 1. Overview
