@@ -58,6 +58,9 @@ class FeedReport:
     skipped: Counter[str] = field(default_factory=Counter)
     rev: int | None = None
     error: str | None = None
+    # What was published, kept so that `--log-stream` can print it.
+    changed_records: list[trains.Record] = field(default_factory=list)
+    removed_ids: list[str] = field(default_factory=list)
 
 
 class Ingestor:
@@ -93,6 +96,7 @@ class Ingestor:
         current, report.skipped = trains.build_feed(feed, observations, self._network, previous)
         changed, gone = trains.diff(previous, current)
         report.trains, report.changed, report.removed = len(current), len(changed), len(gone)
+        report.changed_records, report.removed_ids = changed, gone
         report.rev = self._store.publish(changed, gone)
         self._last_ok[feed] = self._clock()
         return report
@@ -104,6 +108,7 @@ class Ingestor:
             stale = list(self._store.feed_records(feed))
             if stale:
                 report.removed = len(stale)
+                report.removed_ids = stale
                 report.rev = self._store.publish([], stale)
         return report
 
@@ -149,7 +154,45 @@ def summarize(reports: list[FeedReport], seconds: float) -> str:
     return ", ".join(parts)
 
 
-def run(settings: Settings, *, once: bool = False, interval_s: float | None = None) -> None:
+def _clock(epoch_s: int) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(epoch_s))
+
+
+def describe(record: trains.Record) -> str:
+    """One line for a train that was set: where it is going and when."""
+    trip = record["id"].partition(":")[2]
+    head = f"+ {record['route']:<3} {record['dir'] or '-'}  {trip}"
+    if record["from"] == record["to"]:
+        return f"{head}  at {record['to']}, not moving"
+    return (
+        f"{head}  {record['from']} -> {record['to']}"
+        f"  leaves {_clock(record['t0'])}  arrives {_clock(record['t1'])}"
+        f"  {len(record['path'])} points"
+    )
+
+
+def format_report(report: FeedReport) -> list[str]:
+    """What one feed's poll put into Redis, as lines to print. Empty when nothing changed."""
+    if not report.changed_records and not report.removed_ids:
+        return []
+    lines = [
+        f"rev {report.rev}  feed {report.feed}: "
+        f"{len(report.changed_records)} set, {len(report.removed_ids)} removed"
+    ]
+    lines += [f"  {describe(r)}" for r in report.changed_records]
+    lines += [
+        f"  - {train_id.partition(':')[2]}  (left the feed)" for train_id in report.removed_ids
+    ]
+    return lines
+
+
+def run(
+    settings: Settings,
+    *,
+    once: bool = False,
+    interval_s: float | None = None,
+    log_stream: bool = False,
+) -> None:
     client = make_client(settings.redis_url)
     if client is None:
         raise RuntimeError("REDIS_URL is not set, and live trains are published through Redis")
@@ -188,6 +231,9 @@ def run(settings: Settings, *, once: bool = False, interval_s: float | None = No
                 elapsed = time.monotonic() - started
                 log.info(summarize(reports, elapsed))
                 for r in reports:
+                    if log_stream:
+                        for line in format_report(r):
+                            print(line, flush=True)
                     if r.error:
                         log.warning("Feed %s failed: %s", r.feed, r.error)
                     for why, n in r.skipped.items():
@@ -202,6 +248,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Publish live subway train positions to Redis.")
     parser.add_argument("--once", action="store_true", help="poll one time and exit")
     parser.add_argument("--interval", type=float, help="seconds between polls")
+    parser.add_argument(
+        "--log-stream",
+        action="store_true",
+        help="print every train put into Redis, and every one removed, on each poll",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
@@ -209,7 +260,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    run(Settings(), once=args.once, interval_s=args.interval)
+    run(Settings(), once=args.once, interval_s=args.interval, log_stream=args.log_stream)
 
 
 if __name__ == "__main__":

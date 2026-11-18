@@ -228,3 +228,40 @@ def test_build_feed_counts_the_trains_it_leaves_out(network):
     )
     assert list(records) == ["ace:ok"]
     assert skipped == {"unknown stop H19N": 1, "unknown stop H19S": 1}
+
+
+# ---- the worker's --log-stream output ---------------------------------------------------------
+
+
+def test_the_stream_log_describes_each_train_that_was_set_or_removed(network):
+    from app.ingest import FeedReport, format_report
+
+    moving = trains.build_record(
+        "ace",
+        obs(
+            "A02S", STOPPED_AT, ahead=[StopTime("A02S", 990, 1_040), StopTime("A03S", 1_100, None)]
+        ),
+        network,
+        None,
+    )
+    standing = trains.build_record("ace", obs("A04N", STOPPED_AT, trip="t2"), network, None)
+    report = FeedReport(
+        "ace",
+        changed=2,
+        removed=1,
+        rev=7,
+        changed_records=[moving, standing],
+        removed_ids=["ace:t3"],
+    )
+    lines = format_report(report)
+    assert lines[0] == "rev 7  feed ace: 2 set, 1 removed"
+    assert lines[1].startswith("  + A   S  t1  A02 -> A03  leaves ")
+    assert lines[1].endswith("points")
+    assert lines[2] == "  + A   N  t2  at A04, not moving"
+    assert lines[3] == "  - t3  (left the feed)"
+
+
+def test_the_stream_log_says_nothing_for_a_poll_that_changed_nothing():
+    from app.ingest import FeedReport, format_report
+
+    assert format_report(FeedReport("ace", trains=40)) == []
