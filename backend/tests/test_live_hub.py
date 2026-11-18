@@ -195,6 +195,24 @@ def test_an_idle_connection_is_kept_alive(base_settings, keys):
     run_hub(base_settings, keys, scenario)
 
 
+def test_trains_that_expire_with_the_worker_gone_are_cleared_from_the_browser(
+    base_settings, keys, store
+):
+    store.publish([rec("t1")], [])
+
+    async def scenario(hub):
+        stream = hub.events(heartbeat_s=0.05)
+        _, data = await next_event(stream)
+        assert len(data["trains"]) == 1
+        # What Redis does when the worker has stopped refreshing the hash: expire it, silently.
+        await hub._client.delete(keys.trains)
+        event, data = await next_event(stream)
+        assert event == "snapshot" and data["trains"] == []
+        await stream.aclose()
+
+    run_hub(base_settings, keys, scenario)
+
+
 def test_stopping_the_hub_ends_every_open_stream(base_settings, keys):
     async def main():
         client = aredis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)

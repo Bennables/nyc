@@ -136,12 +136,18 @@ class LiveHub:
                     "snapshot", f'{{"rev":{rev},"now":{clock():.3f},"trains":[{",".join(trains)}]}}'
                 )
                 last = rev
+                has_trains = bool(trains)
                 # Messages already waiting when the snapshot was read may be older than it.
                 stale_allowance = sub.inbox.qsize()
                 while True:
                     try:
                         message = await asyncio.wait_for(sub.inbox.get(), heartbeat_s)
                     except TimeoutError:
+                        if has_trains and not await self._client.exists(self._keys.trains):
+                            # The trains expired without a message: the ingest worker is gone.
+                            # Redis announces nothing when a key expires, so check on each idle
+                            # beat, and let the browser take an (empty) snapshot.
+                            break
                         yield ": keepalive\n\n"
                         continue
                     if message is None:
@@ -154,6 +160,7 @@ class LiveHub:
                     if message_rev != last + 1:
                         break  # one was missed, so start again from a snapshot
                     last = message_rev
+                    has_trains = has_trains or '"set":[{' in raw
                     yield sse("update", f'{raw[:-1]},"now":{clock():.3f}}}')
         finally:
             self._subs.discard(sub)
