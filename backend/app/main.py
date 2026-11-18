@@ -7,12 +7,16 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import redis.asyncio as aredis
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import StreamingResponse
 
 from . import repo
 from .cache import ResponseCache, make_client
 from .db import make_pool
+from .hub import LiveHub
+from .live import LiveKeys
 from .schemas import BusStopOut, RouteOut, StationOut, StopHit
 from .settings import Settings
 
@@ -61,6 +65,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg = settings or Settings()
         pool = make_pool(cfg)
         client = make_client(cfg.redis_url)
+        hub: LiveHub | None = None
+        if cfg.redis_url:
+            hub = LiveHub(
+                aredis.Redis.from_url(
+                    cfg.redis_url, socket_connect_timeout=2, health_check_interval=30
+                ),
+                LiveKeys.for_prefix(cfg.cache_prefix),
+            )
         try:
             with pool.connection() as conn:
                 version = repo.dataset_version(conn)
@@ -73,8 +85,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             app.state.pool = pool
             app.state.cache = ResponseCache(client, cfg.cache_prefix, db_version)
+            app.state.live = hub
+            if hub:
+                await hub.start()
             yield
         finally:
+            if hub:
+                await hub.stop()
             pool.close()
             if client is not None:
                 client.close()
@@ -104,6 +121,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with request.app.state.pool.connection() as conn:
             conn.execute("SELECT 1")
         return {"status": "ok"}
+
+    @app.get("/api/live/trains")
+    async def live_trains(request: Request) -> StreamingResponse:
+        """Live subway trains as server-sent events: a snapshot, then updates (see app/hub.py).
+
+        The trains come from Redis, put there by the ingest worker (`python -m app.ingest`). With
+        the worker not running the stream still opens, and shows no trains until it starts.
+        """
+        hub: LiveHub | None = request.app.state.live
+        if hub is None:
+            raise HTTPException(status_code=503, detail="Live trains need Redis (set REDIS_URL)")
+        return StreamingResponse(
+            hub.events(),
+            media_type="text/event-stream",
+            # no-transform keeps proxies from buffering or compressing the stream.
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/api/routes", response_model=list[RouteOut])
     def list_routes(request: Request) -> Response:
