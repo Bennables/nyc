@@ -152,6 +152,67 @@ def test_empty_cell_inside_the_service_area_is_empty(client, loaded_settings):
     assert client.get(f"/api/bus/stops/cells/{gap[0]}/{gap[1]}").json()["features"] == []
 
 
+def _batch(client, cells):
+    return client.get(
+        "/api/bus/stops/cells", params={"cells": ",".join(f"{x}:{y}" for x, y in cells)}
+    )
+
+
+def test_batch_of_cells_matches_the_single_cell_answers(client, loaded_settings):
+    cells = _cells(loaded_settings)
+    gap = (min(c[0] for c in cells), min(c[1] for c in cells) - 1)  # in the area, no stops
+    asked = [*cells[:8], gap, (0, 0)]  # real cells, an empty one and one outside the area
+    res = _batch(client, asked)
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "application/json"
+    body = res.json()
+    assert list(body) == ["cells"]
+    assert list(body["cells"]) == [f"{x}:{y}" for x, y in asked]  # all of them, in order
+    for x, y in asked:
+        assert body["cells"][f"{x}:{y}"] == client.get(f"/api/bus/stops/cells/{x}/{y}").json()
+    assert body["cells"][f"{gap[0]}:{gap[1]}"]["features"] == []
+    assert body["cells"]["0:0"]["features"] == []
+
+
+def test_batch_of_cells_covers_every_stop_exactly_once(client, loaded_settings):
+    cells = _cells(loaded_settings)
+    seen: set[str] = set()
+    for i in range(0, len(cells), 40):  # the most one request may ask for
+        for fc in _batch(client, cells[i : i + 40]).json()["cells"].values():
+            ids = {f["properties"]["id"] for f in fc["features"]}
+            assert not ids & seen
+            seen |= ids
+    assert len(seen) == client.get("/api/summary").json()["bus_stops"]
+
+
+def test_batch_of_cells_ignores_repeats_and_negative_cells(client):
+    body = client.get("/api/bus/stops/cells", params={"cells": "-1480:813,-1480:813, 5:-6"}).json()
+    assert list(body["cells"]) == ["-1480:813", "5:-6"]
+
+
+def test_batch_of_cells_revalidates_with_an_etag(client, loaded_settings):
+    cells = _cells(loaded_settings)[:3]
+    first = _batch(client, cells)
+    again = client.get(
+        "/api/bus/stops/cells",
+        params={"cells": ",".join(f"{x}:{y}" for x, y in cells)},
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+    assert again.status_code == 304 and again.content == b""
+
+
+@pytest.mark.parametrize(
+    "cells",
+    ["", "1", "1:", ":2", "a:b", "1:2:3", "1:2,", "1.5:2", ",".join(f"{i}:0" for i in range(41))],
+)
+def test_batch_of_cells_rejects_bad_input(client, cells):
+    assert client.get("/api/bus/stops/cells", params={"cells": cells}).status_code == 422
+
+
+def test_batch_of_cells_requires_the_cells_parameter(client):
+    assert client.get("/api/bus/stops/cells").status_code == 422
+
+
 def test_stop_search_finds_by_name_and_puts_prefix_matches_first(client):
     hits = client.get("/api/search/stops", params={"q": "jamaica"}).json()
     assert 0 < len(hits) <= 8

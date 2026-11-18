@@ -25,8 +25,34 @@ CACHE_CONTROL = "no-cache"
 GEOJSON = "application/geo+json"
 
 
+# The most cells one request may ask for. The browser asks for at most 25 at a time.
+MAX_CELLS_PER_REQUEST = 40
+
+_EMPTY_COLLECTION = b'{"type":"FeatureCollection","features":[]}'
+
+
 def _dump(obj: Any) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode()
+
+
+def _parse_cells(text: str) -> list[tuple[int, int]]:
+    """Read 'x:y,x:y' into cell pairs, without repeats and in the order given."""
+    cells: dict[tuple[int, int], None] = {}
+    for part in text.split(","):
+        x, sep, y = part.strip().partition(":")
+        try:
+            if not sep:
+                raise ValueError(part)
+            cells[(int(x), int(y))] = None
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail=f"Not a cell, expected x:y: {part!r}"
+            ) from None
+    if len(cells) > MAX_CELLS_PER_REQUEST:
+        raise HTTPException(
+            status_code=422, detail=f"At most {MAX_CELLS_PER_REQUEST} cells per request"
+        )
+    return list(cells)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -53,6 +79,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if client is not None:
                 client.close()
 
+    def _revalidated(request: Request, body: bytes, media: str) -> Response:
+        """Send `body` with an ETag, or an empty 304 if the browser already has this exact body."""
+        etag = f'W/"{hashlib.sha1(body).hexdigest()[:20]}"'
+        headers = {"Cache-Control": CACHE_CONTROL, "ETag": etag}
+        if etag in (request.headers.get("if-none-match") or ""):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type=media, headers=headers)
+
     app = FastAPI(title="NYC Transit API", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -63,12 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with request.app.state.pool.connection() as conn:
                 return _dump(build(conn))
 
-        body = request.app.state.cache.get_or_build(name, render)
-        etag = f'W/"{hashlib.sha1(body).hexdigest()[:20]}"'
-        headers = {"Cache-Control": CACHE_CONTROL, "ETag": etag}
-        if etag in (request.headers.get("if-none-match") or ""):
-            return Response(status_code=304, headers=headers)
-        return Response(body, media_type=media, headers=headers)
+        return _revalidated(request, request.app.state.cache.get_or_build(name, render), media)
 
     @app.get("/api/health")
     def health(request: Request) -> dict[str, str]:
@@ -120,13 +149,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             GEOJSON,
         )
 
-    @app.get("/api/bus/stops/cells/{cell_x}/{cell_y}")
-    def bus_stops_in_cell(cell_x: int, cell_y: int, request: Request) -> Response:
-        """The bus stops in one grid cell (1/20 degree square, see migration 0002).
+    def _cell_body(request: Request, cell_x: int, cell_y: int) -> bytes:
+        """The GeoJSON body of one grid cell.
 
-        Cells are fixed, so every client asks for the same ones and Redis can keep each. Cells
-        outside the area that has stops are answered as empty without being stored, so requests
-        for made-up cells cannot fill the cache.
+        Cells outside the area that has stops are answered as empty without being stored, so
+        requests for made-up cells cannot fill the cache.
         """
         extent_body = request.app.state.cache.get_or_build(
             "bus-cell-extent", lambda: _extent_json(request)
@@ -138,16 +165,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             and extent["min_y"] <= cell_y <= extent["max_y"]
         )
         if not inside:
-            empty = {"type": "FeatureCollection", "features": []}
-            return Response(
-                _dump(empty), media_type=GEOJSON, headers={"Cache-Control": CACHE_CONTROL}
-            )
-        return cached(
-            request,
-            f"bus-cell:{cell_x}:{cell_y}",
-            lambda conn: repo.bus_stops_cell_geojson(conn, cell_x, cell_y),
-            GEOJSON,
-        )
+            return _EMPTY_COLLECTION
+
+        def render() -> bytes:
+            with request.app.state.pool.connection() as conn:
+                return _dump(repo.bus_stops_cell_geojson(conn, cell_x, cell_y))
+
+        return request.app.state.cache.get_or_build(f"bus-cell:{cell_x}:{cell_y}", render)
+
+    @app.get("/api/bus/stops/cells/{cell_x}/{cell_y}")
+    def bus_stops_in_cell(cell_x: int, cell_y: int, request: Request) -> Response:
+        """The bus stops in one grid cell (1/20 degree square, see migration 0002).
+
+        Cells are fixed, so every client asks for the same ones and Redis can keep each.
+        """
+        return _revalidated(request, _cell_body(request, cell_x, cell_y), GEOJSON)
+
+    @app.get("/api/bus/stops/cells")
+    def bus_stops_in_cells(
+        request: Request,
+        cells: str = Query(
+            description="Comma-separated cells, each written x:y, for example 'x:y,x:y'",
+            max_length=1000,
+        ),
+    ) -> Response:
+        """Several grid cells in one request, as {"cells": {"x:y": <that cell's GeoJSON>}}.
+
+        This is what the browser uses, so that a new area of the map costs one request, not one
+        per cell. Every cell asked for is in the answer, empty ones included, so the browser can
+        tell "no stops here" from "not loaded". Each cell is cached on its own, exactly as in the
+        single-cell endpoint, so the two share cache entries.
+        """
+        wanted = _parse_cells(cells)
+        parts = [
+            b'"%d:%d":%s' % (x, y, _cell_body(request, x, y))  # a cell body is JSON already
+            for x, y in wanted
+        ]
+        return _revalidated(request, b'{"cells":{' + b",".join(parts) + b"}}", "application/json")
 
     def _extent_json(request: Request) -> bytes:
         with request.app.state.pool.connection() as conn:

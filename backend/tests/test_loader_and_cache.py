@@ -129,6 +129,8 @@ def test_cells_and_route_lines_are_cached_and_made_up_cells_are_not(
         first = c.get(f"/api/bus/stops/cells/{cx}/{cy}").json()
         key = f"{prefix}:v{version}:bus-cell:{cx}:{cy}"
         assert json.loads(client.get(key)) == first  # the cell is stored under its own key
+        batch = c.get("/api/bus/stops/cells", params={"cells": f"{cx}:{cy},9000:9000"}).json()
+        assert batch["cells"][f"{cx}:{cy}"] == first  # a batch reads the same entry
         c.get("/api/bus/routes/Q58/line")
         assert client.get(f"{prefix}:v{version}:bus-line:Q58")
         c.get("/api/bus/groups/Queens local/lines")
@@ -136,6 +138,9 @@ def test_cells_and_route_lines_are_cached_and_made_up_cells_are_not(
         before = set(client.scan_iter(match=f"{prefix}:v*"))
         for i in range(25):  # cells nobody has stops in must not create cache entries
             assert c.get(f"/api/bus/stops/cells/{9000 + i}/{9000 + i}").json()["features"] == []
+        assert set(client.scan_iter(match=f"{prefix}:v*")) == before
+        far = ",".join(f"{9100 + i}:{9100 + i}" for i in range(25))  # nor may a batch of them
+        assert len(c.get("/api/bus/stops/cells", params={"cells": far}).json()["cells"]) == 25
         assert set(client.scan_iter(match=f"{prefix}:v*")) == before
 
 
