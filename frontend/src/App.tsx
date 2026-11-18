@@ -17,9 +17,11 @@ const nf = new Intl.NumberFormat('en-US')
 const mapChunk = import('./components/TransitMap')
 const TransitMap = lazy(() => mapChunk.then((m) => ({ default: m.TransitMap })))
 
-function LiveStatus({ status, count }: { status: LiveStatus; count: number }) {
-  const text =
-    status === 'live'
+function LiveStatus({ enabled, status, count }: { enabled: boolean; status: LiveStatus; count: number }) {
+  // Always one line, so the sidebar does not shift when the subway layer is turned on or off.
+  const text = !enabled
+    ? 'Live trains paused'
+    : status === 'live'
       ? count > 0
         ? `${nf.format(count)} trains live`
         : 'Live, no trains running'
@@ -27,7 +29,7 @@ function LiveStatus({ status, count }: { status: LiveStatus; count: number }) {
         ? 'Connecting to live trains...'
         : 'Live trains unavailable'
   return (
-    <p className={`muted live-status${status === 'live' ? ' is-live' : ''}`} role="status">
+    <p className={`muted live-status${enabled && status === 'live' ? ' is-live' : ''}`} role="status">
       {text}
     </p>
   )
@@ -143,7 +145,7 @@ export default function App() {
               {nf.format(data.summary.bus_stops)} bus stops · {data.routes.length} routes
             </p>
           )}
-          {layers.subway && <LiveStatus status={live.status} count={live.count} />}
+          <LiveStatus enabled={layers.subway} status={live.status} count={live.count} />
         </header>
 
         {state.status === 'loading' && <p className="muted status">Loading transit data...</p>}
