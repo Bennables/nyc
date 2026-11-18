@@ -613,13 +613,13 @@ Picking a route whose group has not been requested fetches just that route first
 The dev server proxies `/api` to `http://127.0.0.1:8000`, configurable with `API_TARGET`.
 The production build is a static bundle, split into chunks:
 
-| Chunk                | Size, raw | Size, gzipped | Loaded                                       | Changes when                    |
-| -------------------- | --------- | ------------- | -------------------------------------------- | ------------------------------- |
-| `index` (the app)    | 19 KB     | 7 KB          | At page load                                 | The app's code changes          |
-| `react`              | 219 KB    | 69 KB         | At page load                                 | React is upgraded               |
-| `TransitMap`         | 24 KB     | 9 KB          | At page load, in parallel with the data      | The map component changes       |
-| `maplibre`           | 1,105 KB  | 300 KB        | At page load, in parallel with the data      | MapLibre or react-map-gl is upgraded |
-| MapLibre worker      | 519 KB    | not measured  | When the map starts                          | MapLibre is upgraded            |
+| Chunk             | Size, raw | Size, gzipped | Loaded                                  | Changes when                         |
+| ----------------- | --------- | ------------- | --------------------------------------- | ------------------------------------ |
+| `index` (the app) | 19 KB     | 7 KB          | At page load                            | The app's code changes               |
+| `react`           | 219 KB    | 68 KB         | At page load                            | React is upgraded                    |
+| `TransitMap`      | 24 KB     | 9 KB          | At page load, in parallel with the data | The map component changes            |
+| `maplibre`        | 1,105 KB  | 300 KB        | At page load, in parallel with the data | MapLibre or react-map-gl is upgraded |
+| MapLibre worker   | 519 KB    | 147 KB        | When the map starts                     | MapLibre is upgraded                 |
 
 The sidebar does not need the map, so `App.tsx` loads `TransitMap` with `React.lazy`, and the sidebar is drawn as soon as the app, React and the data have arrived.
 The download of the map chunks starts when the app module loads, in parallel with the data requests, and not when the data arrives.
@@ -633,10 +633,10 @@ Now an edit to the app changes only the `index` and `TransitMap` chunks, about 4
 
 Measured in a real browser on a production build served with gzip, with the network limited to 1.6 Mbps and 150 ms latency, from when the page's HTML arrived (median of 5 runs):
 
-| Measure                                 | 0.3.2 (one bundle) | 0.3.3 |
-| --------------------------------------- | ------------------ | ----- |
-| Sidebar with its routes shown           | 3.65 s             | 2.15 s |
-| Map drawn                               | 3.66 s             | 2.98 s |
+| Measure                       | 0.3.2 (one bundle) | 0.3.3  |
+| ----------------------------- | ------------------ | ------ |
+| Sidebar with its routes shown | 3.65 s             | 2.15 s |
+| Map drawn                     | 3.66 s             | 2.98 s |
 
 The total download is the same, about 1.34 MB raw.
 The gain comes from drawing the sidebar before the map code has finished, and from downloading the two in parallel.
