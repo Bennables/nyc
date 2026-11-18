@@ -3,6 +3,7 @@ import { api } from './api'
 import { RouteFilter } from './components/RouteFilter'
 import { StationPanel } from './components/StationPanel'
 import { StationSearch } from './components/StationSearch'
+import { TrainPanel } from './components/TrainPanel'
 import type { Mode, PlaceDetail, Selection } from './types'
 import { useBusLines } from './useBusLines'
 import { useBusStops } from './useBusStops'
@@ -41,6 +42,8 @@ export default function App() {
   const [activeRoutes, setActiveRoutes] = useState<ReadonlySet<string>>(new Set())
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set())
   const [selection, setSelection] = useState<Selection | null>(null)
+  // The train the map is locked on to. It excludes a selected place: one ends the other.
+  const [followedTrain, setFollowedTrain] = useState<string | null>(null)
   const [loaded, setLoaded] = useState<PlaceDetail | null>(null)
 
   const selMode = selection?.mode
@@ -132,7 +135,26 @@ export default function App() {
   const select = (sel: Selection | null) => {
     if (sel) showLayer(sel.mode)
     setSelection(sel)
+    setFollowedTrain(null)
   }
+
+  const followTrain = (id: string) => {
+    setSelection(null)
+    setFollowedTrain(id)
+  }
+
+  // Escape ends the lock.
+  useEffect(() => {
+    if (!followedTrain) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setFollowedTrain(null)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [followedTrain])
+
+  const stationNames = useMemo(
+    () => new Map(data?.stations.features.map((f) => [f.properties.id, f.properties.name])),
+    [data],
+  )
 
   return (
     <div className="app">
@@ -160,6 +182,16 @@ export default function App() {
         {data && (
           <>
             <StationSearch data={data} routes={routeById} onSelectPlace={select} onSelectRoute={focusRoute} />
+            {followedTrain && (
+              <TrainPanel
+                key={followedTrain}
+                trainId={followedTrain}
+                store={live.store}
+                stationNames={stationNames}
+                routes={routeById}
+                onClose={() => setFollowedTrain(null)}
+              />
+            )}
             {selection && selected && (
               <StationPanel
                 key={`${selection.mode}-${selection.id}`}
@@ -206,6 +238,9 @@ export default function App() {
             busLinesPending={busLines.loading.size > 0}
             onViewport={(view) => layers.bus && busStops.request(view)}
             trains={live.store}
+            followedTrain={followedTrain}
+            onSelectTrain={followTrain}
+            onUnfollow={() => setFollowedTrain(null)}
           />
         </Suspense>
       )}

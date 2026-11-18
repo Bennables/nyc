@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it, mock } from 'node:test'
-import { positionAt, track, TrainStore, trainFeatures, type TrainRecord } from './liveTrains.ts'
+import { outlook, placeAt, positionAt, track, TrainStore, trainFeatures, type TrainRecord } from './liveTrains.ts'
 import type { Route } from './types.ts'
 
 const record = (over: Partial<TrainRecord> = {}): TrainRecord => ({
   id: 'ace:t1',
   route: 'A',
+  dir: 'S',
+  from: 'A01',
+  to: 'A02',
   path: [
     [-74.0, 40.7],
     [-73.98, 40.7],
@@ -82,6 +85,83 @@ describe('positionAt', () => {
   })
 })
 
+describe('placeAt heading', () => {
+  const going = (to: [number, number]) =>
+    track(record({ path: [[-74.0, 40.7], to] }))
+  const heading = (to: [number, number]) => placeAt(going(to), 150).bearing
+
+  it('points along the compass: north 0, east 90, south 180, west 270', () => {
+    near(heading([-74.0, 40.71]) ?? NaN, 0, 1e-6)
+    near(heading([-73.99, 40.7]) ?? NaN, 90, 1e-6)
+    near(heading([-74.0, 40.69]) ?? NaN, 180, 1e-6)
+    near(heading([-74.01, 40.7]) ?? NaN, 270, 1e-6)
+  })
+
+  it('is the reverse when the same track is travelled the other way', () => {
+    const there = placeAt(track(record()), 150).bearing ?? NaN
+    const back = placeAt(track(record({ path: [...record().path].reverse() })), 150).bearing ?? NaN
+    near(((there + 180) % 360) - back, 0, 1e-6)
+  })
+
+  it('turns with the track: each stretch of a bend has its own heading', () => {
+    const bend = track(
+      record({
+        path: [
+          [-74.0, 40.7],
+          [-74.0, 40.71], // north
+          [-73.99, 40.71], // then east
+        ],
+      }),
+    )
+    near(placeAt(bend, 110).bearing ?? NaN, 0, 1e-6)
+    near(placeAt(bend, 190).bearing ?? NaN, 90, 1e-6)
+  })
+
+  it('faces the way it will go before it leaves, and the way it came once it has arrived', () => {
+    const t = track(record())
+    assert.equal(placeAt(t, 0).bearing, placeAt(t, 150).bearing)
+    assert.equal(placeAt(t, 9999).bearing, placeAt(t, 150).bearing)
+  })
+
+  it('has no heading when it has nowhere to go', () => {
+    assert.equal(placeAt(track(record({ path: [[-73.97, 40.7]] })), 150).bearing, null)
+    // Two copies of the same point are one point.
+    assert.equal(placeAt(track(record({ path: [[-73.97, 40.7], [-73.97, 40.7]] })), 150).bearing, null)
+  })
+
+  it('agrees with positionAt', () => {
+    const t = track(record())
+    assert.deepEqual(placeAt(t, 130).position, positionAt(t, 130))
+  })
+})
+
+describe('outlook', () => {
+  it('names the next stop and counts down to it while the train is between stations', () => {
+    const t = track(record({ t0: 100, t1: 200 }))
+    assert.deepEqual(outlook(t, 150), { nextStop: 'A02', arriveInS: 50, standingAt: null, leaveInS: null })
+  })
+
+  it('says when a train that has not left yet will leave, and when it will arrive', () => {
+    const t = track(record({ t0: 100, t1: 200 }))
+    assert.deepEqual(outlook(t, 70), { nextStop: 'A02', arriveInS: 130, standingAt: 'A01', leaveInS: 30 })
+  })
+
+  it('never counts below zero for a train that is running late', () => {
+    const t = track(record({ t0: 100, t1: 200 }))
+    assert.equal(outlook(t, 260).arriveInS, 0)
+  })
+
+  it('has no next stop for a train standing at the end of its line', () => {
+    const t = track(record({ from: 'A04', to: 'A04', path: [[-73.97, 40.7]], t0: 100, t1: 100 }))
+    assert.deepEqual(outlook(t, 150), { nextStop: null, arriveInS: null, standingAt: 'A04', leaveInS: null })
+  })
+
+  it('still has a next stop when the station it came from is not known', () => {
+    const t = track(record({ from: 'A02', to: 'A02', path: [[-73.99, 40.7]], t0: 100, t1: 160 }))
+    assert.deepEqual(outlook(t, 120), { nextStop: 'A02', arriveInS: 40, standingAt: null, leaveInS: null })
+  })
+})
+
 describe('TrainStore', () => {
   afterEach(() => mock.restoreAll())
 
@@ -128,10 +208,12 @@ describe('trainFeatures', () => {
     const { features } = trainFeatures(store, 150, new Map([['A', route]]))
     assert.equal(features.length, 1)
     assert.deepEqual(features[0].properties, {
+      id: 'ace:t1',
       route_id: 'A',
       color: '#0062cf',
       text_color: '#ffffff',
       label: 'A',
+      bearing: 90,
     })
     near(features[0].geometry.coordinates[0], -73.99)
   })

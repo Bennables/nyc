@@ -5,6 +5,11 @@ import type { Route } from './types.ts'
 export interface TrainRecord {
   id: string
   route: string
+  /** "N" or "S", the direction the feed gives the trip, when it gives one. */
+  dir: string | null
+  /** The station ids at either end of `path`. They are the same when the train is not between two. */
+  from: string
+  to: string
   /** The track from station `from` to station `to`, as [lon, lat] points. */
   path: [number, number][]
   /** Epoch seconds: the train is at the start of `path` until t0, and at its end from t1. */
@@ -16,6 +21,8 @@ export interface TrainRecord {
 export interface Track extends TrainRecord {
   /** Distance from the start of the path to each of its points, in metres. */
   cumulative: number[]
+  /** The direction of each stretch of the path, in degrees clockwise from north. One fewer than the points. */
+  bearings: number[]
 }
 
 export interface SnapshotMessage {
@@ -35,31 +42,50 @@ const M_PER_DEG_LAT = 110_574
 const M_PER_DEG_LON_AT_EQUATOR = 111_320
 
 export function track(record: TrainRecord): Track {
-  const lat0 = record.path.reduce((sum, p) => sum + p[1], 0) / Math.max(record.path.length, 1)
+  // A repeated point has no direction and no length, so it is dropped.
+  const path = record.path.filter((p, i) => i === 0 || p[0] !== record.path[i - 1][0] || p[1] !== record.path[i - 1][1])
+  const lat0 = path.reduce((sum, p) => sum + p[1], 0) / Math.max(path.length, 1)
   const kx = M_PER_DEG_LON_AT_EQUATOR * Math.cos((lat0 * Math.PI) / 180)
   const cumulative = [0]
-  for (let i = 1; i < record.path.length; i++) {
-    const dx = (record.path[i][0] - record.path[i - 1][0]) * kx
-    const dy = (record.path[i][1] - record.path[i - 1][1]) * M_PER_DEG_LAT
+  const bearings: number[] = []
+  for (let i = 1; i < path.length; i++) {
+    const dx = (path[i][0] - path[i - 1][0]) * kx
+    const dy = (path[i][1] - path[i - 1][1]) * M_PER_DEG_LAT
     cumulative.push(cumulative[i - 1] + Math.hypot(dx, dy))
+    bearings.push(((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360)
   }
-  return { ...record, cumulative }
+  return { ...record, path, cumulative, bearings }
 }
 
-/** Where a train is at `now` (epoch seconds): on its path, in proportion to the time elapsed. */
-export function positionAt(t: Track, now: number): [number, number] {
-  const { path, cumulative } = t
+export interface Placement {
+  position: [number, number]
+  /** The way the train is heading, in degrees clockwise from north, or null when it has nowhere to go. */
+  bearing: number | null
+}
+
+/**
+ * Where a train is at `now` (epoch seconds), and which way it is heading: on its path, in
+ * proportion to the time elapsed. Before it leaves it already faces the way it will go, and once
+ * it has arrived it keeps facing the way it came.
+ */
+export function placeAt(t: Track, now: number): Placement {
+  const { path, cumulative, bearings } = t
   const total = cumulative[cumulative.length - 1]
-  if (path.length === 1 || total === 0 || now <= t.t0) return path[0]
-  if (now >= t.t1) return path[path.length - 1]
+  if (path.length === 1) return { position: path[0], bearing: null }
+  if (now <= t.t0) return { position: path[0], bearing: bearings[0] }
+  if (now >= t.t1) return { position: path[path.length - 1], bearing: bearings[bearings.length - 1] }
   const along = ((now - t.t0) / (t.t1 - t.t0)) * total
   let i = 1
   while (i < cumulative.length - 1 && cumulative[i] < along) i++
-  const span = cumulative[i] - cumulative[i - 1]
-  const f = span === 0 ? 0 : (along - cumulative[i - 1]) / span
+  const f = (along - cumulative[i - 1]) / (cumulative[i] - cumulative[i - 1])
   const [x0, y0] = path[i - 1]
   const [x1, y1] = path[i]
-  return [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f]
+  return { position: [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f], bearing: bearings[i - 1] }
+}
+
+/** Where a train is at `now` (epoch seconds). */
+export function positionAt(t: Track, now: number): [number, number] {
+  return placeAt(t, now).position
 }
 
 /** Every live train, kept up to date from the API's messages. */
@@ -103,10 +129,13 @@ export class TrainStore {
 }
 
 export interface TrainProps {
+  id: string
   route_id: string
   color: string
   text_color: string
   label: string
+  /** Absent when the train has no direction to show. */
+  bearing?: number
 }
 
 /** The trains as map points at `now`. Trains on routes the app does not know are left out. */
@@ -119,16 +148,45 @@ export function trainFeatures(
   for (const t of store.tracks.values()) {
     const route = routes.get(t.route)
     if (!route) continue
+    const { position, bearing } = placeAt(t, now)
     features.push({
       type: 'Feature',
       properties: {
+        id: t.id,
         route_id: t.route,
         color: route.color,
         text_color: route.text_color,
         label: route.short_name.length > 2 ? route.short_name[0] : route.short_name,
+        ...(bearing === null ? {} : { bearing }),
       },
-      geometry: { type: 'Point', coordinates: positionAt(t, now) },
+      geometry: { type: 'Point', coordinates: position },
     })
   }
   return { type: 'FeatureCollection', features }
+}
+
+export interface Outlook {
+  /** The station the train is heading for, or null when it is standing at the end of its line. */
+  nextStop: string | null
+  /** Seconds until it gets there, never below zero, when there is a next stop. */
+  arriveInS: number | null
+  /** The station it is standing at: before it leaves, or for good at the end of its line. */
+  standingAt: string | null
+  /** Seconds until it leaves that station, when it is waiting to. */
+  leaveInS: number | null
+}
+
+/**
+ * What a rider wants to know about a train at `now`: the next stop and when it gets there.
+ * A record whose arrival is no later than its departure is a train at the end of its line.
+ */
+export function outlook(t: Track, now: number): Outlook {
+  if (t.t1 <= t.t0) return { nextStop: null, arriveInS: null, standingAt: t.to, leaveInS: null }
+  const waiting = t.from !== t.to && now < t.t0
+  return {
+    nextStop: t.to,
+    arriveInS: Math.max(0, t.t1 - now),
+    standingAt: waiting ? t.from : null,
+    leaveInS: waiting ? t.t0 - now : null,
+  }
 }

@@ -59,6 +59,12 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 h3 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-top: 4px; }
 .station-name { font-size: 18px; font-weight: 700; text-transform: none; letter-spacing: -0.01em; color: var(--text); }
 .station-panel { padding-top: 16px; border-top: 1px solid var(--border); }
+.train-panel { padding-top: 16px; border-top: 1px solid var(--border); }
+.train-title { display: flex; align-items: center; gap: 8px; }
+.train-eta { padding: 10px 12px; background: var(--hover); border-radius: 8px; display: flex; flex-direction: column; gap: 2px; }
+.train-stop { font-size: 16px; font-weight: 700; }
+.train-time { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.train-eta .muted { font-size: 13px; }
 
 .link-button { background: none; border: 0; padding: 0; color: var(--accent); font-size: 13px; }
 .link-button:hover { text-decoration: underline; }
