@@ -6,6 +6,7 @@ import { StationSearch } from './components/StationSearch'
 import type { Mode, PlaceDetail, Selection } from './types'
 import { useBusLines } from './useBusLines'
 import { useBusStops } from './useBusStops'
+import { useLiveTrains, type LiveStatus } from './useLiveTrains'
 import { useTransitData } from './useTransitData'
 
 const nf = new Intl.NumberFormat('en-US')
@@ -15,6 +16,22 @@ const nf = new Intl.NumberFormat('en-US')
 // request, not once the data arrives, so the map is not delayed by loading it lazily.
 const mapChunk = import('./components/TransitMap')
 const TransitMap = lazy(() => mapChunk.then((m) => ({ default: m.TransitMap })))
+
+function LiveStatus({ status, count }: { status: LiveStatus; count: number }) {
+  const text =
+    status === 'live'
+      ? count > 0
+        ? `${nf.format(count)} trains live`
+        : 'Live, no trains running'
+      : status === 'connecting'
+        ? 'Connecting to live trains...'
+        : 'Live trains unavailable'
+  return (
+    <p className={`muted live-status${status === 'live' ? ' is-live' : ''}`} role="status">
+      {text}
+    </p>
+  )
+}
 
 export default function App() {
   const state = useTransitData()
@@ -46,6 +63,8 @@ export default function App() {
 
   // Bus stops and bus lines are fetched when the map or the user asks for them.
   const busStops = useBusStops()
+  // Live subway trains come over a stream, which is closed while the subway layer is hidden.
+  const live = useLiveTrains(layers.subway)
   // Hidden bus layers load nothing, whatever groups are open.
   const busGroupsOpen = useMemo(() => (layers.bus ? openGroups : new Set<string>()), [layers.bus, openGroups])
   const busLines = useBusLines(activeRoutes, busGroupsOpen, routeById)
@@ -124,6 +143,7 @@ export default function App() {
               {nf.format(data.summary.bus_stops)} bus stops · {data.routes.length} routes
             </p>
           )}
+          {layers.subway && <LiveStatus status={live.status} count={live.count} />}
         </header>
 
         {state.status === 'loading' && <p className="muted status">Loading transit data...</p>}
@@ -183,6 +203,7 @@ export default function App() {
             shownBusRoutes={shownBusRoutes}
             busLinesPending={busLines.loading.size > 0}
             onViewport={(view) => layers.bus && busStops.request(view)}
+            trains={live.store}
           />
         </Suspense>
       )}

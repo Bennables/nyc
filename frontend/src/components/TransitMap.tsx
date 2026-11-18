@@ -1,4 +1,4 @@
-import type { ExpressionSpecification, Map as MaplibreMap } from 'maplibre-gl'
+import type { ExpressionSpecification, GeoJSONSource, Map as MaplibreMap } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import '../maplibre-worker'
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
 import { useBasemapStyle } from '../basemap'
+import { trainFeatures, type TrainStore } from '../liveTrains'
 import { MAP_COLORS, useSystemTheme } from '../theme'
 import type {
   BusStopCollection,
@@ -24,6 +25,9 @@ const NYC_CENTER = { longitude: -73.96, latitude: 40.72, zoom: 10.4 }
 const MAX_BOUNDS: [number, number, number, number] = [-74.6, 40.3, -73.4, 41.1]
 const FONT = ['Montserrat Medium', 'Open Sans Regular', 'Noto Sans Regular']
 const ROUND = { 'line-cap': 'round', 'line-join': 'round' } as const
+// Trains are redrawn this often. Slow enough to cost little, fast enough to look continuous.
+const TRAIN_FRAME_MS = 100
+const NO_TRAINS: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] }
 const show = (visible: boolean) => (visible ? 'visible' : 'none') as 'visible' | 'none'
 
 interface Props {
@@ -44,6 +48,8 @@ interface Props {
   busLinesPending: boolean
   /** Called when the map settles, so the app can load the bus stops it now shows. */
   onViewport: (view: Viewport) => void
+  /** The live subway trains. The map moves them along their tracks as time passes. */
+  trains: TrainStore
 }
 
 interface Hover {
@@ -70,6 +76,7 @@ export function TransitMap({
   shownBusRoutes,
   busLinesPending,
   onViewport,
+  trains,
 }: Props) {
   const mapRef = useRef<MapRef>(null)
   const theme = useSystemTheme()
@@ -116,6 +123,23 @@ export function TransitMap({
       },
     )
   }, [activeRoutes, filtering, data.lines, busLines, busLinesPending])
+
+  // Move the trains. They change every frame, so they are written straight to the map's source
+  // instead of going through React. Before the map exists, and while a new style is loading, there
+  // is no source yet and the frame is skipped.
+  useEffect(() => {
+    let frame = 0
+    let last = 0
+    const tick = (time: number) => {
+      frame = requestAnimationFrame(tick)
+      if (time - last < TRAIN_FRAME_MS) return
+      last = time
+      const source = mapRef.current?.getMap().getSource('trains') as GeoJSONSource | undefined
+      source?.setData(trainFeatures(trains, trains.now(), routeById))
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [trains, routeById])
 
   // Fly to the selected station or stop.
   useEffect(() => {
@@ -409,6 +433,38 @@ export function TransitMap({
                 'text-opacity': placeOpacity,
               }}
             />
+      </Source>
+
+      {/* Trains are drawn above the stations. A route's trains follow the route filter, like its
+          lines do. The features are replaced about ten times a second (see above). */}
+      <Source id="trains" type="geojson" data={NO_TRAINS}>
+        <Layer
+          id="trains"
+          type="circle"
+          layout={{ visibility: show(layers.subway) }}
+          filter={subwayLines}
+          paint={{
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 4.5, 15, 8, 17, 11],
+            'circle-color': ['get', 'color'],
+            'circle-stroke-color': colors.casing,
+            'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.75, 13, 1.25, 16, 2],
+          }}
+        />
+        <Layer
+          id="train-labels"
+          type="symbol"
+          minzoom={14}
+          layout={{
+            visibility: show(layers.subway),
+            'text-field': ['get', 'label'],
+            'text-font': FONT,
+            'text-size': ['interpolate', ['linear'], ['zoom'], 14, 9, 17, 12],
+            'text-allow-overlap': true,
+            'text-ignore-placement': true,
+          }}
+          filter={subwayLines}
+          paint={{ 'text-color': ['get', 'text_color'] }}
+        />
       </Source>
 
       {hover && !hoverIsSelected && (

@@ -6,6 +6,7 @@
   --border: #d0d7de;
   --hover: #f3f4f6;
   --accent: #0b6bcb;
+  --live: #1a7f37;
   --shadow: 0 8px 24px rgba(31, 35, 40, 0.16);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
   color: var(--text);
@@ -21,6 +22,7 @@
     --border: #3d444d;
     --hover: #262c36;
     --accent: #58a6ff;
+    --live: #3fb950;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   }
 }
@@ -44,6 +46,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .muted { color: var(--muted); font-size: 13px; }
 .status { padding: 8px 0; }
+.live-status { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.live-status::before {
+  content: ''; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted);
+}
+.live-status.is-live::before { background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 25%, transparent); }
 .error { color: #d1242f; }
 
 .section { display: flex; flex-direction: column; gap: 10px; }
