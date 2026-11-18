@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.3.2
+Version: 0.3.3
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -611,8 +611,35 @@ Picking a route whose group has not been requested fetches just that route first
 ### 9.8 Build and dev server
 
 The dev server proxies `/api` to `http://127.0.0.1:8000`, configurable with `API_TARGET`.
-The production build is a static bundle of about 1.35 MB (MapLibre dominates) plus a separate worker file.
-There is no code splitting yet.
+The production build is a static bundle, split into chunks:
+
+| Chunk                | Size, raw | Size, gzipped | Loaded                                       | Changes when                    |
+| -------------------- | --------- | ------------- | -------------------------------------------- | ------------------------------- |
+| `index` (the app)    | 19 KB     | 7 KB          | At page load                                 | The app's code changes          |
+| `react`              | 219 KB    | 69 KB         | At page load                                 | React is upgraded               |
+| `TransitMap`         | 24 KB     | 9 KB          | At page load, in parallel with the data      | The map component changes       |
+| `maplibre`           | 1,105 KB  | 300 KB        | At page load, in parallel with the data      | MapLibre or react-map-gl is upgraded |
+| MapLibre worker      | 519 KB    | not measured  | When the map starts                          | MapLibre is upgraded            |
+
+The sidebar does not need the map, so `App.tsx` loads `TransitMap` with `React.lazy`, and the sidebar is drawn as soon as the app, React and the data have arrived.
+The download of the map chunks starts when the app module loads, in parallel with the data requests, and not when the data arrives.
+A variant that waited for the data was measured and was slower to show the map.
+Until the map is ready, the map area shows the plain background color (`.map-loading`), so nothing shifts.
+
+`vite.config.ts` puts MapLibre and React in chunks of their own (`codeSplitting.groups`).
+A chunk's file name contains a hash of its content, so a chunk that does not change keeps its name, and browsers keep it.
+React has its own chunk because MapLibre uses it. Without that, the MapLibre chunk would import React from the app's chunk and get a new name after every app change, which was tested and happened.
+Now an edit to the app changes only the `index` and `TransitMap` chunks, about 43 KB raw, and the 1.1 MB MapLibre chunk and React keep their names.
+
+Measured in a real browser on a production build served with gzip, with the network limited to 1.6 Mbps and 150 ms latency, from when the page's HTML arrived (median of 5 runs):
+
+| Measure                                 | 0.3.2 (one bundle) | 0.3.3 |
+| --------------------------------------- | ------------------ | ----- |
+| Sidebar with its routes shown           | 3.65 s             | 2.15 s |
+| Map drawn                               | 3.66 s             | 2.98 s |
+
+The total download is the same, about 1.34 MB raw.
+The gain comes from drawing the sidebar before the map code has finished, and from downloading the two in parallel.
 
 ### 9.9 How data loads and displays
 
@@ -734,6 +761,7 @@ These shaped the current design and are worth remembering.
 | Bus data loading            | Bus stops by map area on request, bus lines per open group or picked route on request (changed in 0.3.1)                           | Everything at page load, stops and lines both by area           | The page load was 706 KB gzipped, 97% of it bus stops and lines. Stops are invisible below zoom 13 anyway |
 | Area for bus stops          | Fixed grid cells of 1/20 degree, one cached entry per cell                                                    | The exact screen rectangle                                      | Fixed cells are shared by every user and cacheable in Redis. A rectangle is different every time |
 | Requests for cells          | One request for all the cells the map newly shows, each still cached on its own (added in 0.3.2)              | One request per cell                                            | A first look at zoom 13 took 12 requests. Per-cell cache entries are kept, so a batch shares them with the single-cell endpoint |
+| Frontend chunks             | The map component lazy-loaded, started at once, with MapLibre and React in their own chunks (added in 0.3.3) | One bundle. Or start the map chunk after the data arrives       | Sidebar 41% sooner and map 19% sooner. Waiting for the data made the map 1.1 s later. Separate library chunks keep their names across app changes |
 | Bus stop search             | On the server                                                                                                 | Only stops already loaded                                       | Stops are not all in the browser, and search should find any of them |
 | Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2)                                                                 | Expanded, or subway always visible                              | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
 | Loader parallelism          | One process per bus feed                                                                                      | Single process                                                  | The feeds are independent and parsing dominates the load |
@@ -756,7 +784,7 @@ These shaped the current design and are worth remembering.
 - **Redis is ephemeral.** `redis-stack` has no volume. That is fine for a cache but would not be for stored messages.
 - **Feeds are not in git.** A fresh clone cannot run until the two feed folders are supplied, and there is no download script.
 - **Feeds expire.** The bus feeds are valid only to 2027-01-02 and the subway feed to 2027-05-15, so reload with current exports after that. The MTA replaces the bus files about four times a year.
-- **Bundle size.** The frontend ships about 1.35 MB of JavaScript with no splitting.
+- **Bundle size.** The frontend still downloads about 1.34 MB of JavaScript (300 KB of it gzipped for MapLibre), because the map is the page. It is split into chunks (section 9.8) so the sidebar does not wait for it, but the total is unchanged.
 - **Development setup only.** There is no authentication, rate limiting, CORS policy (the dev proxy avoids needing one), container image, CI or monitoring.
 - **Loaded data is never released.** Bus stop cells and route lines stay in the browser for the session. That is bounded, at about 5 MB raw even if everything were loaded, but a long session on a small device would not shrink it.
 - **Accessibility is partial.** Search, chips and panels have labels and keyboard support, but the map itself is not keyboard-navigable.
