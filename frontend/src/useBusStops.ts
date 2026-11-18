@@ -42,18 +42,24 @@ export function useBusStops() {
     if (view.zoom < STOPS_MIN_ZOOM) return
     const wanted = cellsCovering(view)
     if (wanted.length > MAX_CELLS_PER_VIEW) return
-    for (const [x, y] of wanted) {
-      const key = `${x}:${y}`
-      if (requested.current.has(key)) continue
-      requested.current.add(key)
-      api
-        .busStopCell(x, y)
-        .then((fc) => setCells((prev) => new Map(prev).set(key, fc.features)))
-        .catch((e: unknown) => {
-          requested.current.delete(key) // try again the next time the map shows this area
-          console.error(e)
-        })
-    }
+    const missing = wanted.filter(([x, y]) => !requested.current.has(`${x}:${y}`))
+    if (missing.length === 0) return
+    // One request for everything the map newly shows, not one per cell.
+    const keys = missing.map(([x, y]) => `${x}:${y}`)
+    for (const key of keys) requested.current.add(key)
+    api
+      .busStopCells(missing)
+      .then(({ cells: loaded }) =>
+        setCells((prev) => {
+          const next = new Map(prev)
+          for (const key of keys) next.set(key, loaded[key].features)
+          return next
+        }),
+      )
+      .catch((e: unknown) => {
+        for (const key of keys) requested.current.delete(key) // try again when the map shows them
+        console.error(e)
+      })
   }, [])
 
   const stops = useMemo<BusStopCollection>(

@@ -1,5 +1,5 @@
 import type {
-  BusStopCollection,
+  BusStopCells,
   BusStopDetail,
   LineCollection,
   Route,
@@ -28,8 +28,12 @@ export const api = {
     get<LineCollection>(`/api/bus/routes/${encodeURIComponent(routeId)}/line`, signal),
   busGroupLines: (group: string, signal?: AbortSignal) =>
     get<LineCollection>(`/api/bus/groups/${encodeURIComponent(group)}/lines`, signal),
-  busStopCell: (cellX: number, cellY: number, signal?: AbortSignal) =>
-    get<BusStopCollection>(`/api/bus/stops/cells/${cellX}/${cellY}`, signal),
+  /** Several grid cells in one request, keyed by "x:y". Every cell asked for is in the answer. */
+  busStopCells: (cells: readonly (readonly [number, number])[], signal?: AbortSignal) =>
+    get<BusStopCells>(
+      `/api/bus/stops/cells?cells=${cells.map(([x, y]) => `${x}:${y}`).join(',')}`,
+      signal,
+    ),
   searchStops: (query: string, signal?: AbortSignal) =>
     get<StopHit[]>(`/api/search/stops?q=${encodeURIComponent(query)}&limit=6`, signal),
 

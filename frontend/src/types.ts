@@ -35,6 +35,10 @@ export interface LineProps {
 
 export type StationCollection = FeatureCollection<Point, StationProps>
 export type BusStopCollection = FeatureCollection<Point, BusStopProps>
+/** The answer to a request for several grid cells, keyed by "x:y". */
+export interface BusStopCells {
+  cells: Record<string, BusStopCollection>
+}
 export type LineCollection = FeatureCollection<LineString, LineProps>
 
 export interface Transfer {
