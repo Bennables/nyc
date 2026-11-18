@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.4.0
+Version: 0.4.1
 Status: describes the system as built on 2026-11-18, with the subway feed and all six bus feeds loaded, and live subway trains on the map.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -573,7 +573,9 @@ About 1,000 lines of TypeScript plus 133 lines of CSS.
 | `useBusStops.ts`               | Loads bus stops by grid cell as the map shows them, and keeps what it loaded. |
 | `useBusLines.ts`               | Loads a bus group's lines when the group is opened, or one route's line when it is picked, and keeps them. |
 | `useLiveTrains.ts`             | Opens the live event stream while the subway layer is on, keeps the trains in a store, and retries when the API refuses. |
-| `liveTrains.ts`                | The train store, and the pure functions that place a train on its track at a given time. Tested with `node --test`. |
+| `liveTrains.ts`                | The train store, and the pure functions that place a train on its track at a given time, give its heading, and work out its next stop and countdown. Tested with `node --test`. |
+| `trainArrow.ts`                | Draws the direction arrow images on demand, one for each pair of route colors. |
+| `components/TrainPanel.tsx`    | The panel for the followed train: direction, next stop and a countdown that ticks every second. |
 | `components/TransitMap.tsx`    | The map: layers, hover, click, camera moves. |
 | `components/StationSearch.tsx` | Combined search box. Routes and stations are searched in the browser, bus stops on the server. |
 | `components/StationPanel.tsx`  | Details for a selected station or bus stop. |
@@ -592,6 +594,7 @@ State lives in `App`:
 - `activeRoutes`: the set of highlighted route ids. Empty means no filter.
 - `selection`: `{mode, id, preview}` of the selected place, or none. A bus stop is not in the page's data, so whatever selected it (a search result, a click on the map or a nearby list) supplies a `preview` with its name, position and routes, and the panel shows that until the details arrive.
 - `loaded`: the fetched detail for the selection, ignored unless it matches the current selection.
+- `followedTrain`: the id of the train the camera is locked on to, or none. Following a train and selecting a place end each other.
 - The live trains are not React state, because they change ten times a second. `useLiveTrains` keeps them in a `TrainStore` that the map reads, and React sees only the connection status and a train count refreshed once a second.
 
 The selected place's name and routes are read from the already-loaded GeoJSON, so the panel appears instantly while the detail request is in flight.
@@ -621,8 +624,11 @@ Their order, from bottom to top:
 | 10    | `stations`          | Larger markers for stations with official transfers                   |
 | 11    | `station-selected`  | Halo on the selected station                                          |
 | 12    | `station-labels`    | Station names from zoom 13                                            |
-| 13    | `trains`            | A circle in the route's color with a casing, above the stations       |
-| 14    | `train-labels`      | The route letter inside the marker, from zoom 14                      |
+| 13    | `train-selected`    | Halo on the followed train                                            |
+| 14    | `train-arrows`      | The direction arrow, from zoom 11, turned to the train's heading      |
+| 15    | `trains`            | A circle in the route's color with a casing, above the stations       |
+| 16    | `train-labels`      | The route letter inside the marker, from zoom 14                      |
+| 17    | `train-hit`         | Invisible and larger than the marker, so a moving train is easy to click |
 
 The bus lines and the subway lines are two map sources, and they must stay declared in that order so the subway is drawn on top.
 No bus lines are shown until a bus route is picked or a bus group is opened in the sidebar, and the subway is shown in full until then.
@@ -644,6 +650,7 @@ The `trains` source is rewritten about ten times a second directly on the MapLib
 - Bus stops load by grid cell once the map is at zoom 13 or closer, in the cells on screen plus a margin of 20%, and each cell is requested only once. All the cells the map newly shows are requested together, in one request. Turning the Bus layer on while zoomed in loads the cells on screen.
 - If a batch request fails, its cells are marked as not requested, so the next time the map shows them they are asked for again.
 - Selecting a place draws dashed lines to its official transfers and dotted lines to its nearby places.
+- Clicking a train follows it (section 14.5). Where several trains are under the pointer, the one whose centre is nearest to it is chosen, because the map reports the one drawn last.
 
 ### 9.5 Search
 
@@ -770,13 +777,15 @@ Bus folders that do not exist are skipped with a message, and with none present 
 
 See the README for the exact commands.
 In short: start the containers, run `init_db.sh` once, download the feeds, run the loader, then start the API, the ingest worker and the frontend.
+The worker takes `--once`, `--interval SECONDS`, `-v` (also reports the trains it skips) and `--log-stream`, which prints every train it puts into Redis and every one it removes on each poll, one line each:
+`+ A   S  060700_A..S58R  H10 -> H11  leaves 10:07:12  arrives 10:08:58  9 points`.
 Start the API with `--timeout-graceful-shutdown 5`.
 Browsers hold the live stream open for as long as the page is, and without that option uvicorn waits for them when it is stopped, so Ctrl-C hangs (tested).
 With it the server stops in about 4 seconds, and logs a cancelled task for each open stream, which is expected.
 
 ## 11. Testing and quality
 
-### 11.1 Backend (161 tests, about 30 seconds)
+### 11.1 Backend (163 tests, about 30 seconds)
 
 | Area                               | What is covered |
 | ---------------------------------- | --- |
@@ -801,8 +810,8 @@ The suite needs the containers running.
 ### 11.2 Frontend
 
 Checks are `tsc -b`, `oxlint`, `npm test` and the production build.
-`npm test` runs 13 unit tests with node's built-in test runner (`node --test`), which runs TypeScript directly, so it adds no dependency.
-They cover the live train logic only: placing a train on its path at a time (before it leaves, after it arrives, by distance and not by point count, bends, one-point paths), the train store, the server-clock offset and the marker labels.
+`npm test` runs 24 unit tests with node's built-in test runner (`node --test`), which runs TypeScript directly, so it adds no dependency.
+They cover the live train logic only: placing a train on its path at a time (before it leaves, after it arrives, by distance and not by point count, bends, one-point paths), which way it is heading (the four compass points, the reverse direction, each stretch of a bend, before and after the journey, no heading for a one-point path), the next stop and countdown, the train store, the server-clock offset and the marker labels.
 The rest of the UI has no automated tests.
 UI behavior has been verified by driving the app in headless Chrome, which is manual and not part of the repository (section 14.6).
 
@@ -867,6 +876,10 @@ These shaped the current design and are worth remembering.
 - **Stops that are not in the static data are skipped.** Stop `H19` appears in the live feed and not in the static one, which left out 15 of 648 trains when measured. The worker counts them. The static feed would need to be reloaded.
 - **One ingest worker.** Running two would publish every change twice, and the browsers would handle that correctly, but it is wasted work. There is no election between workers.
 - **A stopped worker is noticed after about 5 minutes.** The stored trains expire 300 seconds after the last poll, and the hub clears browsers on its next 15-second beat after that. A feed that fails while the others work loses its trains after 3 minutes.
+- **Trains overlap at the city view.** Several lines share a track through Manhattan, and at the whole-city zoom trains on it share pixels, so a click picks the nearest one of them, which may not be the one meant. Zooming in separates them.
+- **No arrow for a train that is not going anywhere.** A train at the end of its line, or one whose last station is not known yet, has no heading to show.
+- **Countdowns are estimates.** They are the feed's predictions, which change between polls, and they are not corrected for how late the train usually runs.
+- **The sidebar's title line wraps when a panel makes it scroll.** The scroll bar takes some of its width. This was already so for the station panel.
 - **Live stream is not compressed.** The event stream is sent as it is, so a browser receives about 2 KB a second at the default 30-second poll (3 KB at 20 seconds, measured), and 160 KB for the first picture. Compressing a stream is left out so that events are never held back.
 - **Bus coverage depends on the feeds loaded.** All five NYC Transit borough feeds and the MTA Bus Company feed are loaded. Long Island Rail Road, Metro-North and the supplemented subway feed are not.
 - **Schedule ignored.** Routes appear at stops regardless of time of day, and routes that run only in rush hour or only on weekends are not distinguished.
@@ -1003,6 +1016,15 @@ About ten times a second the map computes every train's position and writes the 
 The time it uses is the browser's clock plus an offset to the server's clock, smoothed over messages, so a wrong clock on the computer does not move the trains.
 The sidebar shows "N trains live", "Connecting to live trains...", "Live trains unavailable" or "Live trains paused", in a line that is always there so nothing shifts.
 
+**Direction.** Each stretch of a train's path has a heading, in degrees clockwise from north, worked out when the train arrives. The train's heading is that of the stretch it is on, so an arrow turns on a bend. Before a train leaves it faces the way it will go, and after it arrives it keeps facing the way it came. A train with a one-point path has nowhere to go and no arrow.
+The arrow is a symbol layer turned to the heading, and sized from the marker's radius so that it sits just outside it. Its image is drawn on a canvas the first time the map asks for it (the `styleimagemissing` event, which also covers a change of theme, because a new style discards added images). It is filled with the route's label color, white on most routes and black on yellow ones, and outlined in the route's color, because it lies along a track of the route's own color. The first version filled it with the route's color and it disappeared into the track.
+
+**Following a train.** Clicking a train locks the camera on to it and opens `TrainPanel` in the sidebar, in place of any selected place.
+The camera flies to the train and zooms in to 15 if it was further out, and then about ten times a second the map moves the centre to the train's position, in the same loop that moves the markers, so the train stays exactly in the middle of the part of the map that the sidebar does not cover. The loop waits while the person is zooming, which a jump would cut short.
+The lock ends when the person drags the map, presses Escape, clicks the close button or empty map, or chooses a place. If the train leaves the feed, the panel says so and the camera stops.
+The panel shows the direction (northbound or southbound, as the feed gives it), the next stop, a countdown to it that ticks every second, and the clock time of arrival. A train that has not left its station says when it will leave. A train at the end of its line says so. The next stop and its time are the feed's own, and the MTA's estimates move from poll to poll, so a countdown can go up as well as down.
+While the camera is moving, the map's viewport report, which loads bus stops, is limited to once a second.
+
 ### 14.6 Verified
 
 Against the real MTA feeds and a real browser on 2026-11-18, through the Vite proxy:
@@ -1012,6 +1034,9 @@ Against the real MTA feeds and a real browser on 2026-11-18, through the Vite pr
 - Between two screenshots 6 seconds apart the trains had moved along the track.
 - Picking route A left only A's trains, and turning the subway layer off removed the trains, the stream and the count, and turning it on again reconnected.
 - Light and dark themes were checked.
+- Direction arrows were checked at zoom 14 to 15 in both themes: they point along the track, opposite trains point opposite ways, and a white arrow can be read on the blue and purple lines.
+- In a real browser, clicking a train that has no neighbor within 14 pixels opened the panel for that train (route, direction, next stop, a countdown), flew to it, and held it at the centre of the visible map to the pixel for 8 seconds. Dragging the map, Escape and clicking empty map each ended the lock, and there were no console errors.
+- The first version picked the topmost train under the click, and clicking an F train opened an M train, so the click now takes the nearest one. At the city view, where several trains share a pixel, no click can tell them apart, and a person zooms in.
 - Stopping the API with an open stream hangs unless `--timeout-graceful-shutdown` is given.
 
 ### 14.7 Not built

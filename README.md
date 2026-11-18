@@ -136,8 +136,10 @@ It works out where each train is and keeps the current state in a Redis hash, `n
 Each change is also published on the channel `nyc:live:updates`, with a revision number so a reader can tell that it missed one.
 The API shares one subscription to that channel between every connected browser and streams the changes to them over `GET /api/live/trains`.
 The browser moves each train along its line between its two stations, using the times in the feed.
+Each train has an arrow showing which way it is heading, and clicking one locks the map on it and shows its next stop with a countdown. Dragging the map or pressing Escape lets go.
 
 - Run it once with `uv run python -m app.ingest --once`, or at another pace with `--interval 15`.
+- Add `--log-stream` to print every train it puts into Redis, and every one it removes, on each poll.
 - Without the worker the map works as before, and the sidebar says "Live, no trains running", or "Live trains unavailable" if the API cannot reach Redis.
 - The stored trains expire 5 minutes after the worker last polled, so a dead worker empties the map.
 - The static data must be loaded first, because positions are worked out from the stations and line shapes in Postgres.
