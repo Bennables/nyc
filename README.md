@@ -2,7 +2,7 @@
 
 Interactive NYC subway and bus map.
 FastAPI serves the data from Postgres, with a Redis response cache, and a React + MapLibre frontend renders it.
-The first iteration uses a pub/sub design for live data, which will later be migrated to Kafka.
+Live subway trains are streamed to the map over Redis pub/sub, which is planned to move to Kafka later.
 
 ## Layout
 
@@ -58,7 +58,7 @@ The backend uses two existing Docker containers instead of defining its own.
 | Service     | Container     | Host port | Notes |
 | ----------- | ------------- | --------- | --- |
 | Postgres 18 | `pg5433`      | 5433      | Holds a dedicated `nyc_transit` database and role. Other databases in the container are never touched. |
-| Redis Stack | `redis-stack` | 6380      | Response cache. RedisInsight is on http://localhost:8001. Keys are prefixed `nyc:` because the instance is shared. |
+| Redis Stack | `redis-stack` | 6380      | Response cache and live trains. RedisInsight is on http://localhost:8001. Keys are prefixed `nyc:` because the instance is shared. |
 
 Settings live in `.env` files, which are gitignored.
 Copy the example next to each and fill it in:
@@ -88,9 +88,13 @@ It replaces the data in one transaction and moves the Redis cache to the new dat
 ```sh
 # terminal 1
 cd backend
-uv run uvicorn app.main:app --port 8000
+uv run uvicorn app.main:app --port 8000 --timeout-graceful-shutdown 5
 
-# terminal 2
+# terminal 2: the live trains (optional, the map works without it)
+cd backend
+uv run python -m app.ingest
+
+# terminal 3
 cd frontend
 npm install
 npm run dev
@@ -98,6 +102,8 @@ npm run dev
 
 Open http://localhost:5173.
 The dev server proxies `/api` to `http://127.0.0.1:8000` (override with `API_TARGET`).
+
+`--timeout-graceful-shutdown` is there because browsers keep the live stream open, and without it stopping the API with Ctrl-C waits for them.
 
 ## API
 
@@ -114,6 +120,7 @@ The dev server proxies `/api` to `http://127.0.0.1:8000` (override with `API_TAR
 | `GET /api/bus/stops/cells/{x}/{y}` | The bus stops in one map grid cell                                    |
 | `GET /api/bus/stops/cells?cells=`  | Several grid cells in one request, which is how the map loads stops   |
 | `GET /api/search/stops?q=`         | Bus stops whose name contains the text                                |
+| `GET /api/live/trains`             | Live subway trains as server-sent events: a snapshot, then updates    |
 
 The page loads only the first four (about 55 KB compressed).
 Bus lines and bus stops are loaded on request: a group's lines when you open the group in the sidebar, a route's line when you pick the route, and stops by grid cell once you zoom in to zoom 13, with all the cells of a new area in one request.
@@ -121,6 +128,22 @@ Responses are cached in Redis under `nyc:v{version}:{name}`, for example one ent
 Keys never expire.
 The loader changes the version after a load, which retires the old entries immediately.
 If Redis is down the API still works and just serves uncached.
+
+## Live trains
+
+`uv run python -m app.ingest` polls the MTA's eight subway realtime feeds every 30 seconds (they need no key).
+It works out where each train is and keeps the current state in a Redis hash, `nyc:live:trains`.
+Each change is also published on the channel `nyc:live:updates`, with a revision number so a reader can tell that it missed one.
+The API shares one subscription to that channel between every connected browser and streams the changes to them over `GET /api/live/trains`.
+The browser moves each train along its line between its two stations, using the times in the feed.
+
+- Run it once with `uv run python -m app.ingest --once`, or at another pace with `--interval 15`.
+- Without the worker the map works as before, and the sidebar says "Live, no trains running", or "Live trains unavailable" if the API cannot reach Redis.
+- The stored trains expire 5 minutes after the worker last polled, so a dead worker empties the map.
+- The static data must be loaded first, because positions are worked out from the stations and line shapes in Postgres.
+- Settings (`LIVE_POLL_INTERVAL_S` and others) are in `backend/.env.example`.
+
+See `docs/DESIGN.md` section 14 for how it works and what was measured.
 
 ## Data model
 
@@ -145,7 +168,7 @@ The bus feed has no transfers, so connections are derived from coordinates in `b
 
 ```sh
 cd backend && uv run ruff check . && uv run pytest
-cd frontend && npx tsc -b && npm run lint && npm run build
+cd frontend && npx tsc -b && npm run lint && npm test && npm run build
 ```
 
 The backend tests need the containers running and both feeds present.

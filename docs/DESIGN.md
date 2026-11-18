@@ -1,7 +1,7 @@
 # NYC Transit - Design Document
 
-Version: 0.3.4
-Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
+Version: 0.4.0
+Status: describes the system as built on 2026-11-18, with the subway feed and all six bus feeds loaded, and live subway trains on the map.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
 Sections marked "Proposal" are ideas for later and are not decisions.
@@ -11,11 +11,12 @@ Sections marked "Proposal" are ideas for later and are not decisions.
 NYC Transit is a full-stack application that shows the New York City subway and part of the bus network on an interactive map.
 A FastAPI backend serves transit data from Postgres, with a Redis response cache in front.
 A React frontend renders it with MapLibre GL.
+An ingest worker reads the MTA's live subway feeds and publishes train positions through Redis pub/sub, and the API streams them to the browser, which moves each train along its line.
 
 The project is planned in two phases:
 
-1. A static map built from MTA GTFS schedule data. This document covers this phase.
-2. Live updates, first over pub/sub and later over Kafka. Nothing for this phase is built yet (see section 13).
+1. A static map built from MTA GTFS schedule data (sections 3 to 9).
+2. Live updates, first over pub/sub and later over Kafka. Live subway trains are built over Redis pub/sub (section 14). Buses, arrivals, alerts and the move to Kafka are not.
 
 ### 1.1 Goals
 
@@ -26,7 +27,7 @@ The project is planned in two phases:
 
 ### 1.2 Non-goals (for now)
 
-- Real-time vehicle positions, arrivals or service alerts.
+- Real-time bus positions, arrival predictions or service alerts. Live subway train positions are built (section 14).
 - Trip planning or routing.
 - User accounts, saved places or any write path in the API.
 - Production deployment (no Dockerfile, CI or hosting is defined).
@@ -60,8 +61,30 @@ The project is planned in two phases:
                   CARTO basemap tiles (public internet)
 ```
 
-There are two processes at runtime (API and frontend dev server) and one offline job (the loader).
+There are three processes at runtime (API, frontend dev server and the live ingest worker) and one offline job (the loader).
 Postgres and Redis are existing Docker containers that this project shares with other projects.
+
+The live path runs beside this one and shares only Redis and the API process (section 14):
+
+```
+      MTA GTFS-realtime feeds (8 subway feeds, polled every 30 s)
+                              |
+                              v
+   python -m app.ingest  -->  parse, place each train on its track, compare with what is stored
+                              |
+                              |  one Lua script: update the hash, count a revision, publish
+                              v
+                      Redis (redis-stack)
+                      nyc:live:trains    hash of every train: the current state
+                      nyc:live:updates   pub/sub channel: what just changed
+                              |                      \
+                              v                       \ read once when a browser connects
+                 FastAPI app: LiveHub  <---------------+
+                 (one subscription per API process)
+                              |  server-sent events: GET /api/live/trains
+                              v
+                 React + MapLibre GL: moves each train along its track
+```
 
 ### 2.1 Components
 
@@ -76,7 +99,13 @@ Postgres and Redis are existing Docker containers that this project shares with 
 | Repository         | `backend/app/repo.py`                 | All SQL queries used by the API. |
 | API                | `backend/app/main.py`, `schemas.py`   | HTTP endpoints, response caching, validation models. |
 | Cache              | `backend/app/cache.py`                | Redis response cache with versioned keys. |
-| Frontend           | `frontend/src/`                       | Map, search, filters and detail panels. |
+| Realtime parser    | `backend/app/realtime.py`             | Reads a GTFS-realtime feed into one observation per train: its stop, status and the stops ahead. Pure. |
+| Track segments     | `backend/app/segments.py`             | Cuts the stretch of a route's line shape between two stations. Pure. |
+| Train records      | `backend/app/trains.py`               | Turns an observation into a record the map can animate, and works out what changed since the last poll. Pure. |
+| Live store         | `backend/app/live.py`                 | The trains hash, the revision counter and the channel, and the Lua script that updates all three at once. |
+| Ingest worker      | `backend/app/ingest.py`               | Polls the eight feeds and publishes the changes. A separate process: `python -m app.ingest`. |
+| Live hub           | `backend/app/hub.py`                  | Shares one Redis subscription between every browser connection of an API process, and builds the event streams. |
+| Frontend           | `frontend/src/`                       | Map, search, filters, detail panels and the live trains. |
 
 ## 3. Data sources
 
@@ -422,7 +451,7 @@ Endpoints are plain synchronous functions, which FastAPI runs in a thread pool, 
 1. Load settings from the environment and `backend/.env`.
 2. Open the connection pool.
 3. Check `dataset_meta`. If empty, fail with a message to run the loader.
-4. Create the Redis client, if a URL is configured.
+4. Create the Redis client and the live hub, if a URL is configured. The hub starts listening to the live channel.
 
 Startup is near-instant because nothing is parsed from files.
 The old in-memory design took about 5 seconds.
@@ -443,6 +472,10 @@ The old in-memory design took about 5 seconds.
 | `GET /api/bus/stops/cells/{x}/{y}` | GeoJSON points for the bus stops in one grid cell                 | Yes, per cell   |
 | `GET /api/bus/stops/cells?cells=`  | Several grid cells at once, as `{"cells": {"x:y": GeoJSON}}`      | Yes, per cell   |
 | `GET /api/search/stops?q=&limit=`  | Bus stops whose name contains `q`, names that start with it first | No              |
+| `GET /api/live/trains`             | Live subway trains as server-sent events (section 14)             | No (streamed)   |
+
+`/api/live/trains` is an `async` endpoint and the only one that is not a plain function, because it holds a connection open.
+It answers 503 when no `REDIS_URL` is set.
 
 Unknown ids return 404, and a subway route id given to the bus line endpoint is also a 404. So is an unknown or subway group name given to the group endpoint.
 The first five rows are what the page loads when it opens.
@@ -496,8 +529,10 @@ See section 11.3 for why this replaced an earlier `max-age=3600`.
 
 ## 8. Redis cache
 
-Redis is used only as a response cache.
-No pub/sub is wired yet.
+Redis has two jobs.
+This section covers the response cache.
+Live trains use the keys `{prefix}:live:*` and are covered in section 14.
+The two never share a key, and the loader's cache clean-up (`{prefix}:v*`) does not touch the live keys.
 
 ### 8.1 Key design
 
@@ -537,6 +572,8 @@ About 1,000 lines of TypeScript plus 133 lines of CSS.
 | `useTransitData.ts`, `api.ts`  | Loads routes, stations, subway lines and the summary in parallel on startup. `api.ts` is the one place that calls the API. |
 | `useBusStops.ts`               | Loads bus stops by grid cell as the map shows them, and keeps what it loaded. |
 | `useBusLines.ts`               | Loads a bus group's lines when the group is opened, or one route's line when it is picked, and keeps them. |
+| `useLiveTrains.ts`             | Opens the live event stream while the subway layer is on, keeps the trains in a store, and retries when the API refuses. |
+| `liveTrains.ts`                | The train store, and the pure functions that place a train on its track at a given time. Tested with `node --test`. |
 | `components/TransitMap.tsx`    | The map: layers, hover, click, camera moves. |
 | `components/StationSearch.tsx` | Combined search box. Routes and stations are searched in the browser, bus stops on the server. |
 | `components/StationPanel.tsx`  | Details for a selected station or bus stop. |
@@ -555,6 +592,7 @@ State lives in `App`:
 - `activeRoutes`: the set of highlighted route ids. Empty means no filter.
 - `selection`: `{mode, id, preview}` of the selected place, or none. A bus stop is not in the page's data, so whatever selected it (a search result, a click on the map or a nearby list) supplies a `preview` with its name, position and routes, and the panel shows that until the details arrive.
 - `loaded`: the fetched detail for the selection, ignored unless it matches the current selection.
+- The live trains are not React state, because they change ten times a second. `useLiveTrains` keeps them in a `TrainStore` that the map reads, and React sees only the connection status and a train count refreshed once a second.
 
 The selected place's name and routes are read from the already-loaded GeoJSON, so the panel appears instantly while the detail request is in flight.
 Detail requests are cancelled when the selection changes.
@@ -583,6 +621,8 @@ Their order, from bottom to top:
 | 10    | `stations`          | Larger markers for stations with official transfers                   |
 | 11    | `station-selected`  | Halo on the selected station                                          |
 | 12    | `station-labels`    | Station names from zoom 13                                            |
+| 13    | `trains`            | A circle in the route's color with a casing, above the stations       |
+| 14    | `train-labels`      | The route letter inside the marker, from zoom 14                      |
 
 The bus lines and the subway lines are two map sources, and they must stay declared in that order so the subway is drawn on top.
 No bus lines are shown until a bus route is picked or a bus group is opened in the sidebar, and the subway is shown in full until then.
@@ -592,6 +632,8 @@ Hidden bus layers load nothing, whatever groups are open.
 Subway lines sit above bus lines, and stations sit above everything.
 Filtering works with expressions: a layer's filter matches the active route ids, and the subway dim layer shows the rest. Bus lines have no dim layer, because only picked routes, or the routes of open groups, are ever drawn.
 Station and stop opacity drops to 0.2 when they do not serve a highlighted route.
+Trains use the subway lines' filter, so while routes are picked only those routes' trains are drawn, and none while only bus routes are picked.
+The `trains` source is rewritten about ten times a second directly on the MapLibre source (`setData`), not through React props.
 
 ### 9.4 Interactions
 
@@ -713,6 +755,10 @@ The application connects as `nyc_transit` only.
 | `REDIS_URL`    | env or `.env`          | Optional. No caching if absent             |
 | `DB_SCHEMA`    | env                    | Isolates data in one schema. Used by tests |
 | `CACHE_PREFIX` | env                    | Redis key prefix. Default `nyc`            |
+| `LIVE_POLL_INTERVAL_S` | env or `.env`  | Seconds between polls of the MTA. Default 30 |
+| `LIVE_TTL_S`   | env or `.env`          | How long stored trains survive without the worker. Default 300 |
+| `LIVE_STALE_AFTER_S` | env or `.env`    | A feed failing this long loses its trains. Default 180 |
+| `LIVE_FETCH_TIMEOUT_S` | env or `.env`  | Timeout for one feed request. Default 10  |
 | `API_TARGET`   | env or `frontend/.env` | Backend URL for the dev proxy              |
 
 Both `backend/.env.example` and `frontend/.env.example` document every setting, and a variable set in the shell overrides the `.env` file.
@@ -723,11 +769,14 @@ Bus folders that do not exist are skipped with a message, and with none present 
 ### 10.4 Running
 
 See the README for the exact commands.
-In short: start the containers, run `init_db.sh` once, download the feeds, run the loader, then start the API and the frontend.
+In short: start the containers, run `init_db.sh` once, download the feeds, run the loader, then start the API, the ingest worker and the frontend.
+Start the API with `--timeout-graceful-shutdown 5`.
+Browsers hold the live stream open for as long as the page is, and without that option uvicorn waits for them when it is stopped, so Ctrl-C hangs (tested).
+With it the server stops in about 4 seconds, and logs a cancelled task for each open stream, which is expected.
 
 ## 11. Testing and quality
 
-### 11.1 Backend (63 tests, about 22 seconds)
+### 11.1 Backend (161 tests, about 30 seconds)
 
 | Area                               | What is covered |
 | ---------------------------------- | --- |
@@ -738,6 +787,12 @@ In short: start the containers, run `init_db.sh` once, download the feeds, run t
 | Loader                             | Subway-only load, idempotent reload with a higher version and per-phase timings, refusing to start on an empty database |
 | Bus feed merging (synthetic feeds) | Shuttles and routes without trips skipped, first feed wins on shared stops with routes unioned, same trip ids in two feeds do not mix, grouping and natural ordering, unknown prefix handling, plain, CRLF and quoted `stop_times` give the same answer, unknown trips are an error, route id clash with the subway, parallel equals serial |
 | Redis                              | Versioned keys, a hit really comes from Redis, eviction rebuild, stale key removal on reload, API works with Redis down |
+| Realtime feeds (synthetic protobuf) | A vehicle joins its trip update, trips without a vehicle are skipped, garbage is rejected |
+| Track segments                     | Path runs along the line in either direction, starts and ends exactly on the stations, picks the line that passes both, falls back to a straight line |
+| Train records                      | Standing train, train whose stop has dropped out of the list, end of line, which station a moving train left (and when it cannot be known), minimum duration, unknown stops, what counts as a change |
+| Live store (real Redis)            | Store and announce with revisions, removals, ids that need escaping, no message when nothing changed, expiry kept alive, read by feed |
+| Ingest worker (fake MTA, real Redis) | First poll, repeat poll publishes nothing, a train leaving the feed, a train moving on, a failing feed keeps its trains for a while and then loses them, a feed coming back, not-a-feed bytes, unknown stops counted |
+| Live hub (real Redis)              | Snapshot first and no replay, ordered updates, one subscription for many connections, a missed message gives a new snapshot, an older message is skipped, a slow browser is resynced, keepalives, expired trains clear the browser, stopping ends open streams, 503 without Redis |
 
 Integration tests load the real feeds into a throwaway schema with its own Redis prefix, then drop both.
 They never touch the real dataset, and tests skip with a clear reason if Postgres, Redis or the feeds are missing.
@@ -745,9 +800,11 @@ The suite needs the containers running.
 
 ### 11.2 Frontend
 
-Checks are `tsc -b`, `oxlint` and the production build.
-There are no frontend unit tests.
-UI behavior has been verified by driving the app in headless Chromium with Playwright, which is manual and not part of the repository.
+Checks are `tsc -b`, `oxlint`, `npm test` and the production build.
+`npm test` runs 13 unit tests with node's built-in test runner (`node --test`), which runs TypeScript directly, so it adds no dependency.
+They cover the live train logic only: placing a train on its path at a time (before it leaves, after it arrives, by distance and not by point count, bends, one-point paths), the train store, the server-clock offset and the marker labels.
+The rest of the UI has no automated tests.
+UI behavior has been verified by driving the app in headless Chrome, which is manual and not part of the repository (section 14.6).
 
 ### 11.3 Defects found and fixed
 
@@ -770,7 +827,7 @@ These shaped the current design and are worth remembering.
 | Database access             | Dedicated role and generated password                                                                         | Superuser, manual SQL                                           | Least privilege, nothing shared |
 | Spatial work                | Compute links in Python and store them                                                                        | PostGIS, earthdistance                                          | The data is small. PostGIS needs a different image |
 | Redis instance              | Existing `redis-stack` on 6380                                                                                | New container, host Redis                                       | Reuse. RedisInsight helps with the later pub/sub work |
-| Redis role                  | Cache now, pub/sub later                                                                                      | Wire pub/sub now                                                | Design channels once real live data exists |
+| Redis role                  | Cache, and from 0.4.0 live trains over pub/sub                                                                | Wire pub/sub before there is live data                          | The channel and message shape were designed once real live data existed (section 14) |
 | Cache invalidation          | Versioned keys, no TTL                                                                                        | Fixed TTL, manual flush                                         | The feed is static, and a reload invalidates instantly |
 | Runtime data source         | Query Postgres per request                                                                                    | Load into memory at startup                                     | Postgres is the source of truth, and startup is instant |
 | Stored data                 | Everything the map needs, not timetables                                                                      | Full `stop_times`, raw GTFS mirror                              | Keeps the database small. Revisit for the live phase |
@@ -792,17 +849,31 @@ These shaped the current design and are worth remembering.
 | Link granularity            | Individual stops, pairs that add a route                                                                      | Clustered hubs, all pairs                                       | No new entity. Changed from hubs at the owner's request |
 | Link cap                    | None                                                                                                          | Nearest 5 or 10                                                 | Maximum observed is 12 |
 | Bus colors                  | Feed colors                                                                                                   | Own palette                                                     | Matches the MTA. Express routes share one green |
+| Live data scope (0.4.0)     | Subway trains, all eight feeds                                                                                | One feed first, buses too                                       | The feeds need no key and a poll of all eight takes under a second, so there was no reason to start smaller |
+| Live broker (0.4.0)         | Redis pub/sub, with Kafka as a later step                                                                     | Kafka now, no broker                                            | Pub/sub is the brief's first step. The broker separates the one process that polls the MTA from any number of API processes and browsers |
+| Live state (0.4.0)          | A Redis hash of every train is the truth, and pub/sub only announces changes                                  | Replay messages to new browsers, or a full snapshot per message | A browser that connects later is correct at once from the hash, and the channel needs no history |
+| Live messages (0.4.0)       | Only the trains that changed, each message carrying a revision number                                         | A full snapshot every poll                                      | A message is a few KB instead of 160 KB. A revision out of sequence tells a reader it missed one, so it reads the hash again |
+| Atomic publish (0.4.0)      | One Lua script updates the hash, raises the revision and publishes                                            | Three separate commands                                         | A reader that takes the revision and the hash together always gets a matching pair, so no change is lost or applied twice |
+| Browser delivery (0.4.0)    | Server-sent events                                                                                            | WebSocket, polling                                              | The browser only listens, SSE reconnects by itself and needs no extra library. It works through the dev proxy |
+| Many browsers (0.4.0)       | One Redis subscription per API process, shared by all its connections                                        | One subscription per browser                                    | A thousand browsers on a process cost one Redis connection |
+| Train position (0.4.0)      | Slide each train along its line between two stations, from the feed's own times                               | Show each train at its last station                             | Chosen by the owner. It looks live between polls, and costs only the path cutting in `segments.py` |
 | Layer visibility            | Both layers on by default, bus lines thin with white outline, shown for picked routes or open groups (changed in 0.3.1) | Bus off by default                                              | The owner wanted bus routes visible |
 
 ## 13. Known limitations and risks
 
-- **No live data.** The map shows schedules only, and nothing updates while open.
+- **Live data covers subway trains only.** Buses, arrival predictions and service alerts are not shown. The structure of the rest of the map is still the static schedule.
+- **Train positions are estimates.** The feed gives a stop and a time, not a position. A train is placed between its two stations in proportion to the time, and it can sit at the end of its stretch when it is running late.
+- **A third of the trains stand at their first station.** The feed lists a trip as heading for stop number 0 before it leaves, and these are drawn standing at that station (210 of 648 when measured). A train that has not been seen at its previous station is also drawn standing at its next one until it gets there, but that was 2 of 648.
+- **Stops that are not in the static data are skipped.** Stop `H19` appears in the live feed and not in the static one, which left out 15 of 648 trains when measured. The worker counts them. The static feed would need to be reloaded.
+- **One ingest worker.** Running two would publish every change twice, and the browsers would handle that correctly, but it is wasted work. There is no election between workers.
+- **A stopped worker is noticed after about 5 minutes.** The stored trains expire 300 seconds after the last poll, and the hub clears browsers on its next 15-second beat after that. A feed that fails while the others work loses its trains after 3 minutes.
+- **Live stream is not compressed.** The event stream is sent as it is, so a browser receives about 2 KB a second at the default 30-second poll (3 KB at 20 seconds, measured), and 160 KB for the first picture. Compressing a stream is left out so that events are never held back.
 - **Bus coverage depends on the feeds loaded.** All five NYC Transit borough feeds and the MTA Bus Company feed are loaded. Long Island Rail Road, Metro-North and the supplemented subway feed are not.
 - **Schedule ignored.** Routes appear at stops regardless of time of day, and routes that run only in rush hour or only on weekends are not distinguished.
 - **Straight-line links.** Walk times ignore streets, rivers, rail yards and one-way barriers. Two stops 100 m apart across a highway still link.
 - **Duplicate-looking results.** Many bus stops share a name (one per direction), so search can show near-identical rows.
 - **Shared infrastructure.** Postgres and Redis serve other projects too. A stopped Docker daemon, a removed Redis container or a volume cleanup affects this project.
-- **Redis is ephemeral.** `redis-stack` has no volume. That is fine for a cache but would not be for stored messages.
+- **Redis is ephemeral.** `redis-stack` has no volume. That is fine for a cache and for live trains, which a restarted worker rebuilds in one poll, but it would not be for stored messages. Pub/sub keeps no history, which is why replay needs Kafka (section 14.7).
 - **Feeds are not in git.** A fresh clone must run `python -m app.download_feeds` first. It needs internet access and the MTA's server being up, and it has no checksum to check the files against, because the MTA publishes none.
 - **Feeds expire.** The bus feeds are valid only to 2027-01-02 and the subway feed to 2027-05-15, so reload with current exports after that. The MTA replaces the bus files about four times a year.
 - **Bundle size.** The frontend still downloads about 1.34 MB of JavaScript (300 KB of it gzipped for MapLibre), because the map is the page. It is split into chunks (section 9.8) so the sidebar does not wait for it, but the total is unchanged.
@@ -818,32 +889,137 @@ These shaped the current design and are worth remembering.
   - If CARTO requires a key for vector tiles, a free key would be added to the style and tile URLs in `basemap.ts`.
   - CARTO's terms (https://www.carto.com/legal/basemap-terms/, section 1.g) define commercial use as use in or for a website, application, product or service that is offered for a fee, that generates revenue (including through advertising), or that is operated by or on behalf of a business in the course of its trade or profession. Non-commercial use is any other use, including personal, educational, academic, research and non-profit use.
   - Before a public deployment: the terms say to always use the service with your own API key (section 8), and above the free limit CARTO may rate-limit, suspend or block use at any time and without notice (section 12.e). Rate limiting would leave the basemap blank. Describe the use accurately when the key is issued, since free access depends on it (section 3.b).
-- **Frontend has no automated tests.** UI regressions are caught only by manual checks.
+- **Little frontend testing.** Only the live train logic has unit tests (section 11.2). UI regressions elsewhere are caught only by manual checks.
+- **The MTA's realtime feeds have their own terms.** The static data page says so, and the feeds are read without a key today. Check the terms before a public deployment.
 
-## 14. Proposal: live updates (not decided)
+## 14. Live trains
 
-The brief is to start with pub/sub and later move to Kafka.
-These are starting points for that discussion and nothing below is built.
+Built in 0.4.0.
+The brief was to start with Redis pub/sub and later move to Kafka, so this section describes the pub/sub design and then what is left (section 14.7).
 
-### 14.1 Open questions
+### 14.1 Data
 
-- Which live data? The MTA publishes GTFS-realtime feeds (vehicle positions, trip updates and alerts). Which of these is in scope?
-- Is a message shaped per vehicle, per route or per stop?
-- Does the browser receive live data directly (WebSocket or server-sent events), or poll the API?
-- Do messages need to be stored for replay? That is the main reason to move from Redis pub/sub to Kafka, because Redis pub/sub is fire-and-forget.
-- Which part needs timetable data? If trip predictions are joined with schedules, `trips` and `stop_times` would have to be stored, which the current schema does not do.
+The MTA publishes one GTFS-realtime feed for each group of subway lines, and they need no API key.
+`ingest.py` polls eight of them: `123456S`, `ACE`, `BDFM`, `G`, `JZ`, `NQRW`, `L` and `SI`.
+Each is a protobuf message with two kinds of entity for every running trip:
 
-### 14.2 Seams the current design already offers
+- A vehicle: the platform it is at or heading for (`H11S`), a status (`STOPPED_AT`, `INCOMING_AT` or `IN_TRANSIT_TO`), a stop number and the time of the report.
+- A trip update: the stops still ahead, each with an arrival and a departure time.
 
-- Places and routes have stable `(mode, id)` identities and route ids are unique across feeds, so live messages can reference them directly.
-- The Redis instance is already running, with a key prefix that keeps this project's data separate.
-- The API is stateless apart from its connection pool, so a streaming endpoint could be added without reworking it.
-- The loader and the API are separate, so an ingest worker could be added as a third process in the same way.
+Neither carries coordinates.
+A platform id is a station id with `N` or `S` added, so the position comes from the station in Postgres.
+A trip with an update and no vehicle has not left its terminal and is skipped.
+At the time of writing the eight feeds held 648 vehicles, and a poll of all of them took 0.3 to 1 second.
 
-### 14.3 Suggested first step
+### 14.2 From a feed to a train record
 
-Build one narrow vertical slice before choosing technology: for example, vehicle positions for a single subway line, published to a Redis channel, pushed to the browser and drawn as moving markers.
-That would settle the message shape and the browser delivery mechanism, which are the decisions that stay the same when Redis is replaced with Kafka.
+`realtime.py` joins each vehicle to its trip update.
+`trains.py` turns that into a record describing one stretch of track and when the train covers it:
+
+```
+{"id": "ace:060700_A..S58R", "feed": "ace", "route": "A", "dir": "S", "cur": "H10", "seq": 34,
+ "from": "H10", "to": "H11", "t0": 1795020409, "t1": 1795020520, "path": [[-73.8, 40.6], ...]}
+```
+
+The train is at the first point of `path` until `t0`, at the last from `t1`, and in between it is on the path in proportion to the time.
+How `from`, `to`, `t0` and `t1` are chosen:
+
+| Feed says | Record |
+| --- | --- |
+| Stopped at X, and a stop ahead | From X to the next stop. It leaves at X's departure time (or now, if X has dropped out of the list) and arrives at the next stop's arrival time |
+| Stopped at X, nothing ahead | A one-point path at X. The train does not move |
+| Heading for Y, and the last poll saw it at or heading for the stop before | From that stop to Y. It left when the vehicle reported, and arrives at Y's arrival time |
+| Heading for Y, same stretch as last poll | The same `from` and `t0` as before, with the newest arrival time |
+| Heading for Y, nothing known about where it came from | A one-point path at Y, until it gets there |
+
+The feed names only the stop a train is heading for, so the station it left comes from the previous poll.
+`cur` and `seq` are stored for that reason.
+They work because stop numbers in a trip count up by one.
+
+`segments.py` cuts the path.
+It projects both stations onto each of the route's line shapes, takes the shape that passes closest to both (within 200 m), and keeps the part between them, with the stations themselves as the end points.
+With no shape near both it uses a straight line.
+That never happened in testing: of 400 moving trains, 117 had straight two-point paths, and every one was a genuinely straight stretch of track.
+Paths are cached by route and station pair.
+
+Measured on the live feeds on 2026-11-18, of 648 trains:
+
+| Share | State |
+| --- | --- |
+| 60% | Moving along a path (310 standing at a station with a next stop, 85 in transit) |
+| 32% | Not yet left their first station |
+| 4% | At the end of their line |
+| 2% | Left out, because their stop is not in the static data |
+| 0.3% | In transit mid-route with no known previous station |
+
+An average record is 258 bytes with 5 path points, and the whole state is 160 KB (30 KB gzipped).
+
+### 14.3 Redis
+
+| Key | Type | Content |
+| --- | --- | --- |
+| `{prefix}:live:trains` | hash | Train id to record, as JSON. The current state. Expires 300 s after the last poll |
+| `{prefix}:live:rev` | counter | Goes up by one with every announced change |
+| `{prefix}:live:updates` | channel | One message per change: `{"rev", "set": [records], "remove": [ids]}` |
+
+The worker keeps no train state of its own.
+Each poll it reads the stored trains of that feed, builds the new records and compares them: a train is changed when its stretch differs or its times moved by more than 10 seconds, and removed when it has left the feed.
+Only the changes are published, and a train that has not meaningfully changed keeps its stored record.
+Typically 40% of the trains change in a poll, which is 15 to 25 KB for the busiest feed and a few KB for the others.
+
+The hash update, the counter and the publish run as one Lua script (`live.py`).
+Because Redis runs a script without interruption, a reader that takes the counter and the hash together in a transaction always gets a pair that match.
+That is what lets a browser join the stream without missing or repeating a change.
+
+### 14.4 API stream
+
+`GET /api/live/trains` is a server-sent event stream.
+`LiveHub` (`hub.py`) holds one Redis subscription for the whole API process and gives each connected browser its own bounded inbox.
+A connection:
+
+1. Registers its inbox, so nothing published from now on is lost.
+2. Reads the revision and every train together, and sends them as a `snapshot` event.
+3. Sends each message from its inbox as an `update` event, skipping any whose revision is no newer than the snapshot.
+
+Every event carries `now`, the server's clock, which the browser uses to place trains on their paths.
+The connection sends a new snapshot instead of carrying on when:
+
+- a message arrives whose revision is not the next one, which means it missed one;
+- the browser's inbox is full (64 messages), so a slow browser is resynced and never buffers without limit;
+- the hub's Redis connection dropped and came back, because anything published meanwhile is lost;
+- on a 15-second idle beat the stored trains no longer exist, which is what a stopped worker looks like, since Redis announces nothing when a key expires. The browser then gets an empty snapshot.
+
+An idle connection gets a keepalive comment every 15 seconds.
+The response is marked `no-cache, no-transform` and is not compressed, and `retry: 3000` tells the browser how long to wait before reconnecting.
+
+### 14.5 Browser
+
+`useLiveTrains` opens the stream while the subway layer is on, and closes it, and clears the trains, when it is turned off.
+An `EventSource` reconnects by itself after a dropped connection but not after an HTTP error, so the hook retries every 5 seconds when the API refuses or is down.
+Trains from a connection that has been down for 30 seconds are removed.
+
+`TrainStore` keeps each train with its path measured in metres.
+About ten times a second the map computes every train's position and writes the result to its `trains` source.
+The time it uses is the browser's clock plus an offset to the server's clock, smoothed over messages, so a wrong clock on the computer does not move the trains.
+The sidebar shows "N trains live", "Connecting to live trains...", "Live trains unavailable" or "Live trains paused", in a line that is always there so nothing shifts.
+
+### 14.6 Verified
+
+Against the real MTA feeds and a real browser on 2026-11-18, through the Vite proxy:
+
+- The stream sent a snapshot of 640 trains (166 KB), then consecutive revisions, one for each feed that changed, of 1 to 23 KB each, and keepalives while idle.
+- The page showed "631 trains live", with trains on their lines in each route's colors, route letters inside the markers from zoom 14, and no console errors.
+- Between two screenshots 6 seconds apart the trains had moved along the track.
+- Picking route A left only A's trains, and turning the subway layer off removed the trains, the stream and the count, and turning it on again reconnected.
+- Light and dark themes were checked.
+- Stopping the API with an open stream hangs unless `--timeout-graceful-shutdown` is given.
+
+### 14.7 Not built
+
+- **Kafka.** Redis pub/sub is fire-and-forget. Moving to Kafka is needed only to keep messages for replay or history, for example to replay a day of trains or to let a second consumer start from the past. The seams stay as they are: the worker's output is a list of changed records and removed ids, and the hub only needs something to subscribe to.
+- **Buses, alerts and arrival predictions.** Bus positions are a separate feed. Arrivals would need the stop times to be stored, which the schema does not do.
+- **Interaction with a train.** Hovering or clicking a train does nothing. The feed has no destination name to show.
+- **More than one worker.** See section 13.
 
 ## 15. Repository layout
 
@@ -852,7 +1028,7 @@ That would settle the message shape and the browser delivery mechanism, which ar
 ├── README.md                  setup and run instructions
 ├── docs/DESIGN.md             this document
 ├── backend/
-│   ├── app/                   API, loader, feed downloader, parser, proximity, cache, DB layer
+│   ├── app/                   API, loader, feed downloader, parser, proximity, cache, DB layer, live trains (ingest, hub)
 │   ├── migrations/            numbered SQL files
 │   ├── scripts/init_db.sh     creates the role and database, writes .env
 │   ├── tests/                 pytest suite
