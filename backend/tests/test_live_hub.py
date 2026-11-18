@@ -237,3 +237,46 @@ def test_the_endpoint_says_so_when_redis_is_not_configured(loaded_settings):
         response = client.get("/api/live/trains")
     assert response.status_code == 503
     assert "Redis" in response.json()["detail"]
+
+
+def test_a_bus_group_stream_carries_only_that_groups_buses(base_settings, redis_available):
+    prefix = f"nyc_test_{uuid.uuid4().hex[:8]}"
+    brooklyn = LiveKeys.for_bus_group(prefix, "brooklyn-local")
+    manhattan = LiveKeys.for_bus_group(prefix, "manhattan-local")
+    client = redis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)
+    try:
+        LiveStore(client, brooklyn, 300).publish([rec("b1", id="bus:b1")], [])
+        LiveStore(client, manhattan, 300).publish([rec("m1", id="bus:m1")], [])
+
+        async def scenario(hub):
+            stream = hub.events()
+            _, data = await next_event(stream)
+            await stream.aclose()
+            return [t["id"] for t in data["trains"]]
+
+        assert run_hub(base_settings, brooklyn, scenario) == ["bus:b1"]
+        assert run_hub(base_settings, manhattan, scenario) == ["bus:m1"]
+    finally:
+        client.delete(*client.keys(f"{prefix}:*"))
+        client.close()
+
+
+def test_the_bus_endpoint_says_so_when_redis_is_not_configured(loaded_settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app(loaded_settings.model_copy(update={"redis_url": None}))) as client:
+        response = client.get("/api/live/buses/Brooklyn%20local")
+    assert response.status_code == 503
+    assert "Redis" in response.json()["detail"]
+
+
+def test_an_unknown_bus_group_is_not_found(loaded_settings, redis_available):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app(loaded_settings)) as client:
+        response = client.get("/api/live/buses/Nowhere")
+    assert response.status_code == 404

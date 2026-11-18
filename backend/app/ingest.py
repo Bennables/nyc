@@ -1,11 +1,12 @@
-"""Polls the MTA subway realtime feeds and publishes train changes: `uv run python -m app.ingest`.
+"""Polls the MTA realtime feeds and publishes train and bus changes: `uv run python -m app.ingest`.
 
 Every interval it fetches the eight subway feeds, works out where each train is, compares that
 with what Redis already holds, and publishes only the difference (see app/live.py). It is the one
-process that talks to the MTA, however many browsers are watching.
+process that talks to the MTA, however many browsers are watching. With BUSTIME_API_KEY set it
+also polls the live buses, which are stored and published a group at a time (see app/buses.py).
 
-The static dataset must be loaded first (`python -m app.loader`), because train positions are
-worked out from the stations and line shapes in Postgres.
+The static dataset must be loaded first (`python -m app.loader`), because positions are worked
+out from the stations and line shapes in Postgres.
 """
 
 from __future__ import annotations
@@ -23,11 +24,12 @@ from dataclasses import dataclass, field
 import httpx
 import redis
 
-from . import repo, trains
+from . import buses, repo, trains
+from .buses import BusNetwork
 from .cache import make_client
 from .db import make_pool
 from .live import LiveKeys, LiveStore
-from .realtime import parse_feed
+from .realtime import parse_feed, parse_vehicle_positions
 from .segments import Polyline
 from .settings import Settings
 
@@ -45,6 +47,9 @@ SUBWAY_FEEDS: Mapping[str, str] = {
     "l": "nyct%2Fgtfs-l",
     "si": "nyct%2Fgtfs-si",
 }
+
+# Live buses are one feed for the whole city, and it needs an API key.
+BUS_URL = "https://gtfsrt.prod.obanyc.com/vehiclePositions"
 
 Fetch = Callable[[str], bytes]  # feed name -> the feed's bytes, raising on failure
 
@@ -130,6 +135,92 @@ class Ingestor:
         ]
 
 
+class BusIngestor:
+    """Like Ingestor, for the buses: one feed, stored and published in a group at a time."""
+
+    def __init__(
+        self,
+        stores: Mapping[str, LiveStore],
+        network: BusNetwork,
+        fetch: Callable[[], bytes],
+        *,
+        stale_after_s: float = 180,
+        clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
+    ):
+        self._stores = dict(stores)  # group name -> that group's store
+        self._network = network
+        self._fetch = fetch
+        self._stale_after_s = stale_after_s
+        self._clock = clock
+        self._wall_clock = wall_clock
+        self._last_ok = clock()
+        # Buses left out of the last poll, and why (an unknown route, or no report for too long).
+        self.skipped: Counter[str] = Counter()
+
+    @property
+    def group_count(self) -> int:
+        return len(self._stores)
+
+    def _stored(self) -> dict[str, dict[str, trains.Record]]:
+        return {g: s.feed_records("bus") for g, s in self._stores.items()}
+
+    def apply(self, data: bytes) -> list[FeedReport]:
+        """Process one fetched feed: compare each group with what is stored and publish."""
+        try:
+            observations = parse_vehicle_positions(data)
+        except ValueError as e:
+            return self.failed(str(e))
+        stored = self._stored()
+        previous = {i: r for records in stored.values() for i, r in records.items()}
+        current, self.skipped = buses.build_groups(
+            observations, self._network, previous, self._wall_clock()
+        )
+        reports = []
+        for group, store in self._stores.items():
+            changed, gone = buses.diff(stored[group], current.get(group, {}))
+            report = FeedReport(buses.group_slug(group), trains=len(current.get(group, {})))
+            report.changed, report.removed = len(changed), len(gone)
+            report.changed_records, report.removed_ids = changed, gone
+            report.rev = store.publish(changed, gone)
+            reports.append(report)
+        self._last_ok = self._clock()
+        return reports
+
+    def failed(self, error: str) -> list[FeedReport]:
+        """Note that the feed could not be read. After a while the buses come off the map."""
+        stale_for = self._clock() - self._last_ok
+        reports = []
+        for group, store in self._stores.items():
+            report = FeedReport(buses.group_slug(group), error=error)
+            if stale_for > self._stale_after_s:
+                stale = list(store.feed_records("bus"))
+                if stale:
+                    report.removed, report.removed_ids = len(stale), stale
+                    report.rev = store.publish([], stale)
+            reports.append(report)
+        return reports
+
+    def cycle(self) -> list[FeedReport]:
+        try:
+            data = self._fetch()
+        except Exception as e:  # a failed poll is retried next cycle
+            return self.failed(f"{type(e).__name__}: {e}")
+        return self.apply(data)
+
+
+def load_bus_network(settings: Settings) -> BusNetwork:
+    pool = make_pool(settings, max_size=1)
+    try:
+        with pool.connection() as conn:
+            if repo.dataset_version(conn) is None:
+                raise RuntimeError("No dataset in Postgres. Run: uv run python -m app.loader")
+            lines, groups = repo.bus_geometry(conn)
+    finally:
+        pool.close()
+    return BusNetwork({r: [Polyline(c) for c in cs] for r, cs in lines.items()}, groups)
+
+
 def load_network(settings: Settings) -> trains.Network:
     pool = make_pool(settings, max_size=1)
     try:
@@ -154,13 +245,27 @@ def summarize(reports: list[FeedReport], seconds: float) -> str:
     return ", ".join(parts)
 
 
+def summarize_buses(reports: list[FeedReport], seconds: float) -> str:
+    failed = [r for r in reports if r.error]
+    if failed:
+        return f"buses: feed failed ({failed[0].error})"
+    return (
+        f"buses: {sum(r.trains for r in reports)} in {len(reports)} groups, "
+        f"{sum(r.changed for r in reports)} changed, {sum(r.removed for r in reports)} removed, "
+        f"{seconds:.1f}s"
+    )
+
+
 def _clock(epoch_s: int) -> str:
     return time.strftime("%H:%M:%S", time.localtime(epoch_s))
 
 
 def describe(record: trains.Record) -> str:
-    """One line for a train that was set: where it is going and when."""
+    """One line for a train or bus that was set: where it is going and when."""
     trip = record["id"].partition(":")[2]
+    if record["id"].startswith("bus:"):
+        moving = f"{len(record['path'])} points, heading {record['bearing']}"
+        return f"+ {record['route']:<5} {trip}  {moving if len(record['path']) > 1 else 'standing'}"
     head = f"+ {record['route']:<3} {record['dir'] or '-'}  {trip}"
     if record["from"] == record["to"]:
         return f"{head}  at {record['to']}, not moving"
@@ -199,6 +304,7 @@ def run(
     interval = interval_s if interval_s is not None else settings.live_poll_interval_s
     network = load_network(settings)
     store = LiveStore(client, LiveKeys.for_prefix(settings.cache_prefix), settings.live_ttl_s)
+    bus_network = load_bus_network(settings) if settings.bustime_api_key else None
 
     stop = threading.Event()
     if threading.current_thread() is threading.main_thread():
@@ -211,6 +317,9 @@ def run(
             timeout=settings.live_fetch_timeout_s,
             headers={"User-Agent": "nyc-transit-ingest"},
         ) as http,
+        httpx.Client(
+            timeout=settings.live_fetch_timeout_s, headers={"User-Agent": "nyc-transit-ingest"}
+        ) as bus_http,
         ThreadPoolExecutor(max_workers=len(SUBWAY_FEEDS)) as pool,
     ):
 
@@ -220,11 +329,41 @@ def run(
             return response.content
 
         ingestor = Ingestor(store, network, fetch, stale_after_s=settings.live_stale_after_s)
+        bus_ingestor: BusIngestor | None = None
+        if bus_network is not None and settings.bustime_api_key:
+            key = settings.bustime_api_key
+
+            def fetch_buses() -> bytes:
+                try:
+                    response = bus_http.get(BUS_URL, params={"key": key})
+                    response.raise_for_status()
+                except httpx.HTTPError as e:
+                    # The key is in the address, and errors print the address.
+                    raise RuntimeError(str(e).replace(key, "***")) from None
+                return response.content
+
+            bus_stores = {
+                group: LiveStore(
+                    client,
+                    LiveKeys.for_bus_group(settings.cache_prefix, buses.group_slug(group)),
+                    settings.live_ttl_s,
+                )
+                for group in sorted(set(bus_network.groups.values()))
+            }
+            bus_ingestor = BusIngestor(
+                bus_stores, bus_network, fetch_buses, stale_after_s=settings.live_stale_after_s
+            )
         log.info("Polling %d subway feeds every %gs", len(SUBWAY_FEEDS), interval)
+        if bus_ingestor:
+            log.info("Polling live buses too, in %d groups", bus_ingestor.group_count)
+        else:
+            log.info("No BUSTIME_API_KEY, so no live buses")
         while not stop.is_set():
             started = time.monotonic()
             try:
                 reports = ingestor.cycle(pool)
+                bus_started = time.monotonic()
+                bus_reports = bus_ingestor.cycle() if bus_ingestor else []
             except redis.RedisError as e:
                 log.error("Redis unavailable (%s); trying again next cycle", e)
             else:
@@ -238,6 +377,14 @@ def run(
                         log.warning("Feed %s failed: %s", r.feed, r.error)
                     for why, n in r.skipped.items():
                         log.debug("Feed %s: skipped %d trains (%s)", r.feed, n, why)
+                if bus_ingestor:
+                    log.info(summarize_buses(bus_reports, time.monotonic() - bus_started))
+                    for why, n in bus_ingestor.skipped.items():
+                        log.debug("Buses: skipped %d (%s)", n, why)
+                    if log_stream:
+                        for r in bus_reports:
+                            for line in format_report(r):
+                                print(line, flush=True)
             if once:
                 break
             stop.wait(max(0.0, interval - (time.monotonic() - started)))

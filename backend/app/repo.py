@@ -145,6 +145,30 @@ def subway_geometry(
     return stations, lines
 
 
+def bus_geometry(
+    conn: psycopg.Connection,
+) -> tuple[dict[str, list[list[tuple[float, float]]]], dict[str, str]]:
+    """Each bus route's line shapes, and each bus route's group, for placing live buses."""
+    lines: dict[str, list[list[tuple[float, float]]]] = {}
+    for r in conn.execute(
+        "SELECT l.route_id, l.coords FROM line l JOIN route r ON r.id = l.route_id "
+        "WHERE r.mode = 'bus' ORDER BY l.id"
+    ).fetchall():
+        lines.setdefault(r["route_id"], []).append([(x, y) for x, y in r["coords"]])
+    groups = {
+        r["id"]: r["route_group"]
+        for r in conn.execute("SELECT id, route_group FROM route WHERE mode = 'bus'").fetchall()
+    }
+    return lines, groups
+
+
+def bus_group_names(conn: psycopg.Connection) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT route_group FROM route WHERE mode = 'bus' ORDER BY route_group"
+    ).fetchall()
+    return [r["route_group"] for r in rows]
+
+
 def is_bus_route(conn: psycopg.Connection, route_id: str) -> bool:
     return (
         conn.execute("SELECT 1 FROM route WHERE id = %s AND mode = 'bus'", (route_id,)).fetchone()

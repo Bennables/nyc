@@ -42,6 +42,13 @@ class LiveKeys:
             channel=f"{prefix}:live:updates",
         )
 
+    @classmethod
+    def for_bus_group(cls, prefix: str, group_slug: str) -> LiveKeys:
+        """The keys of one group of buses. Each group is stored and announced on its own, so a
+        browser that shows one borough does not receive the buses of the others."""
+        base = f"{prefix}:live:buses:{group_slug}"
+        return cls(trains=base, rev=f"{base}:rev", channel=f"{base}:updates")
+
 
 # KEYS: trains hash, revision counter, channel.
 # ARGV: ttl, number of records to set, number of ids to remove, then each record as (id, json)

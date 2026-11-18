@@ -25,6 +25,14 @@ _OFFSET_BAND_M = 50.0
 _COORD_DECIMALS = 5  # about a metre
 
 
+def distance_m(a: Coord, b: Coord) -> float:
+    """The distance between two points, by the flat approximation the rest of this module uses."""
+    lat0 = (a[1] + b[1]) / 2
+    ax, ay = _to_m(a, lat0)
+    bx, by = _to_m(b, lat0)
+    return math.hypot(bx - ax, by - ay)
+
+
 def _to_m(p: Coord, lat0: float) -> tuple[float, float]:
     return (
         p[0] * _M_PER_DEG_LON_AT_EQUATOR * math.cos(math.radians(lat0)),
@@ -87,7 +95,7 @@ class Polyline:
         return [a.point, *self.coords[a.segment + 1 : b.segment + 1], b.point]
 
 
-def _clean(points: Sequence[Coord]) -> list[Coord]:
+def clean(points: Sequence[Coord]) -> list[Coord]:
     """Round to about a metre and drop repeats, which also makes the payload smaller."""
     out: list[Coord] = []
     for x, y in points:
@@ -115,6 +123,6 @@ def path_between(
         if best is None or key < best[0]:
             best = (key, line.between(pa, pb))
     if best is None:
-        return _clean([a, b])
+        return clean([a, b])
     inside = best[1][1:-1]  # the end points are on the line, the stations are a little off it
-    return _clean([a, *inside, b])
+    return clean([a, *inside, b])

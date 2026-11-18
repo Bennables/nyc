@@ -77,3 +77,49 @@ def parse_feed(data: bytes) -> list[Observation]:
             )
         )
     return observations
+
+
+@dataclass(frozen=True, slots=True)
+class BusObservation:
+    """One bus as the Bus Time vehicle positions feed reports it."""
+
+    vehicle_id: str  # such as "MTA NYCT_9775"
+    route_id: str  # the same ids as the static data's route table
+    lon: float
+    lat: float
+    bearing: float | None  # degrees clockwise from north
+    timestamp: int  # when the bus last reported, epoch seconds
+
+
+def parse_vehicle_positions(data: bytes) -> list[BusObservation]:
+    """Every bus with a position, a route and a report time.
+
+    Raises ValueError if `data` is not a feed.
+
+    Unlike the subway feeds, buses report where they are, so there is nothing to join and no
+    stop to look up. A vehicle without a position or a time is left out.
+    """
+    message = pb.FeedMessage()
+    try:
+        message.ParseFromString(data)
+    except Exception as e:  # protobuf raises its own DecodeError type
+        raise ValueError(f"not a GTFS-realtime feed: {e}") from e
+
+    out: list[BusObservation] = []
+    for entity in message.entity:
+        if not entity.HasField("vehicle"):
+            continue
+        v = entity.vehicle
+        if not (v.vehicle.id and v.trip.route_id and v.timestamp and v.HasField("position")):
+            continue
+        out.append(
+            BusObservation(
+                vehicle_id=v.vehicle.id,
+                route_id=v.trip.route_id,
+                lon=v.position.longitude,
+                lat=v.position.latitude,
+                bearing=v.position.bearing if v.position.HasField("bearing") else None,
+                timestamp=v.timestamp,
+            )
+        )
+    return out

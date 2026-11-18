@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     # A feed that has failed for this long has its trains taken off the map.
     live_stale_after_s: int = 180
     live_fetch_timeout_s: float = 10.0
+    # MTA Bus Time key for live buses (free, from the MTA's developer site). Without it the ingest
+    # worker polls the subway only.
+    bustime_api_key: str | None = None
 
     @field_validator("db_schema")
     @classmethod

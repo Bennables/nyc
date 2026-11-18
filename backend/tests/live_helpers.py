@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from google.transit import gtfs_realtime_pb2 as pb
 
+from app.buses import BusNetwork
 from app.segments import Polyline
 from app.trains import Network
 
@@ -51,3 +52,27 @@ STATIONS = {
 
 def small_network() -> Network:
     return Network(STATIONS, {"A": [EAST]})
+
+
+def bus_feed_bytes(buses: list[dict] = ()) -> bytes:
+    """A vehicle positions feed. Each bus: id, route, lon, lat, and optionally ts and bearing."""
+    msg = pb.FeedMessage()
+    msg.header.gtfs_realtime_version = "2.0"
+    msg.header.timestamp = 1_000
+    for n, b in enumerate(buses, 1):
+        e = msg.entity.add()
+        e.id = str(n)
+        e.vehicle.vehicle.id = b["id"]
+        e.vehicle.trip.trip_id = b.get("trip", f"trip{n}")
+        e.vehicle.trip.route_id = b.get("route", "M1")
+        e.vehicle.position.longitude = b["lon"]
+        e.vehicle.position.latitude = b["lat"]
+        if "bearing" in b:
+            e.vehicle.position.bearing = b["bearing"]
+        e.vehicle.timestamp = b.get("ts", 990)
+    return msg.SerializeToString()
+
+
+def bus_network() -> BusNetwork:
+    """Route M1 runs along EAST, and B1 has no line shape. They are in different groups."""
+    return BusNetwork({"M1": [EAST]}, {"M1": "Manhattan local", "B1": "Brooklyn local"})

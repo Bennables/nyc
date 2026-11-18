@@ -13,6 +13,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse
 
 from . import repo
+from .buses import group_slug
 from .cache import ResponseCache, make_client
 from .db import make_pool
 from .hub import LiveHub
@@ -66,13 +67,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pool = make_pool(cfg)
         client = make_client(cfg.redis_url)
         hub: LiveHub | None = None
-        if cfg.redis_url:
-            hub = LiveHub(
+        bus_hubs: dict[str, LiveHub] = {}
+
+        def new_hub(keys: LiveKeys) -> LiveHub:
+            assert cfg.redis_url
+            return LiveHub(
                 aredis.Redis.from_url(
                     cfg.redis_url, socket_connect_timeout=2, health_check_interval=30
                 ),
-                LiveKeys.for_prefix(cfg.cache_prefix),
+                keys,
             )
+
+        if cfg.redis_url:
+            hub = new_hub(LiveKeys.for_prefix(cfg.cache_prefix))
         try:
             with pool.connection() as conn:
                 version = repo.dataset_version(conn)
@@ -86,10 +93,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.pool = pool
             app.state.cache = ResponseCache(client, cfg.cache_prefix, db_version)
             app.state.live = hub
+            if cfg.redis_url:
+                with pool.connection() as c:
+                    names = repo.bus_group_names(c)
+                bus_hubs = {
+                    name: new_hub(LiveKeys.for_bus_group(cfg.cache_prefix, group_slug(name)))
+                    for name in names
+                }
+            app.state.live_buses = bus_hubs
             if hub:
                 await hub.start()
+            for bus_hub in bus_hubs.values():
+                await bus_hub.start()
             yield
         finally:
+            for bus_hub in bus_hubs.values():
+                await bus_hub.stop()
             if hub:
                 await hub.stop()
             pool.close()
@@ -136,6 +155,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             hub.events(),
             media_type="text/event-stream",
             # no-transform keeps proxies from buffering or compressing the stream.
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/live/buses/{group}")
+    async def live_buses(group: str, request: Request) -> StreamingResponse:
+        """Live buses of one route group (such as "Brooklyn local") as server-sent events.
+
+        Buses are streamed a group at a time, so a browser receives only the groups it shows. The
+        events are the same as for trains (see app/hub.py), and the buses are in the `trains` field.
+        """
+        if not (hubs := request.app.state.live_buses):
+            raise HTTPException(status_code=503, detail="Live buses need Redis (set REDIS_URL)")
+        if (bus_hub := hubs.get(group)) is None:
+            raise HTTPException(status_code=404, detail=f"Unknown bus group {group!r}")
+        return StreamingResponse(
+            bus_hub.events(),
+            media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
 
