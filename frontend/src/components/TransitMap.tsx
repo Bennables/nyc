@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
 import { useBasemapStyle } from '../basemap'
-import { placeAt, trainFeatures, type TrainProps, type TrainStore } from '../liveTrains'
+import { displayAt, trainFeatures, type TrainProps, type TrainStore } from '../liveTrains'
 import { ARROW_PREFIX, drawArrowsOnDemand } from '../trainArrow'
 import { MAP_COLORS, useSystemTheme } from '../theme'
 import type {
@@ -156,7 +156,7 @@ export function TransitMap({
     flyingRef.current = true
     map.once('moveend', () => (flyingRef.current = false))
     map.flyTo({
-      center: placeAt(train, trains.now()).position,
+      center: displayAt(train, trains.now()).position,
       zoom: Math.max(map.getZoom(), FOLLOW_ZOOM),
       duration: 900,
       padding: mapPadding(),
@@ -181,7 +181,7 @@ export function TransitMap({
       // flying to the train or the person is zooming, which a jump would cut short.
       const followed = followedRef.current && trains.tracks.get(followedRef.current)
       if (map && followed && !flyingRef.current && !map.isZooming()) {
-        map.jumpTo({ center: placeAt(followed, now).position, padding: mapPadding() })
+        map.jumpTo({ center: displayAt(followed, now).position, padding: mapPadding() })
       }
     }
     frame = requestAnimationFrame(tick)

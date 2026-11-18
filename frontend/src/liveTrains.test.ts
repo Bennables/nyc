@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it, mock } from 'node:test'
-import { outlook, placeAt, positionAt, track, TrainStore, trainFeatures, type TrainRecord } from './liveTrains.ts'
+import { displayAt, GLIDE_S, outlook, placeAt, positionAt, track, TrainStore, trainFeatures, type Track, type TrainRecord } from './liveTrains.ts'
 import type { Route } from './types.ts'
 
 const record = (over: Partial<TrainRecord> = {}): TrainRecord => ({
@@ -135,6 +135,49 @@ describe('placeAt heading', () => {
   })
 })
 
+describe('displayAt', () => {
+  const t = (glide?: Track['glide']) => ({ ...track(record()), glide })
+  const from: [number, number] = [-74.0, 40.71] // a bit north of where the track starts
+
+  it('is where placeAt puts the train when nothing was replaced', () => {
+    assert.deepEqual(displayAt(t(), 150), placeAt(t(), 150))
+  })
+
+  it('starts at the old position and ends on the new track after GLIDE_S seconds', () => {
+    const glide = { from, startedAt: 150 }
+    assert.deepEqual(displayAt(t(glide), 150).position, from)
+    assert.deepEqual(displayAt(t(glide), 150 + GLIDE_S).position, placeAt(t(), 150 + GLIDE_S).position)
+    assert.deepEqual(displayAt(t(glide), 9999), placeAt(t(), 9999))
+  })
+
+  it('moves smoothly: no step bigger than a small share of the gap between frames', () => {
+    const glide = { from, startedAt: 150 }
+    let last = displayAt(t(glide), 150).position
+    for (let now = 150.05; now <= 150 + GLIDE_S; now += 0.05) {
+      const p = displayAt(t(glide), now).position
+      assert.ok(Math.hypot(p[0] - last[0], p[1] - last[1]) < 0.0007, `jump at ${now}`)
+      last = p
+    }
+  })
+
+  it('is half way at the middle of the glide, between the old position and the moving target', () => {
+    const glide = { from, startedAt: 150 }
+    const mid = 150 + GLIDE_S / 2
+    const [tx, ty] = placeAt(t(), mid).position
+    const [x, y] = displayAt(t(glide), mid).position
+    near(x, (from[0] + tx) / 2)
+    near(y, (from[1] + ty) / 2)
+  })
+
+  it('does not run backwards if the clock is a little behind when the glide began', () => {
+    assert.deepEqual(displayAt(t({ from, startedAt: 151 }), 150).position, from)
+  })
+
+  it('keeps the heading of the new track', () => {
+    assert.equal(displayAt(t({ from, startedAt: 150 }), 151).bearing, placeAt(t(), 151).bearing)
+  })
+})
+
 describe('outlook', () => {
   it('names the next stop and counts down to it while the train is between stations', () => {
     const t = track(record({ t0: 100, t1: 200 }))
@@ -196,6 +239,53 @@ describe('TrainStore', () => {
     store.applySnapshot({ rev: 1, now: 100, trains: [] })
     store.applyUpdate({ rev: 2, now: 100.5, set: [], remove: [] })
     assert.ok(store.now() > 100 && store.now() < 100.5)
+  })
+})
+
+describe('TrainStore gliding', () => {
+  afterEach(() => mock.restoreAll())
+  const clock = (ms: number) => mock.method(Date, 'now', () => ms)
+  const shifted = (over: Partial<TrainRecord> = {}) => record({ t0: 150, t1: 250, ...over }) // runs 50 s late
+
+  it('draws a corrected train where it was, then eases onto the new prediction', () => {
+    clock(0)
+    const store = new TrainStore()
+    store.applySnapshot({ rev: 1, now: 150, trains: [record()] })
+    const before = placeAt(store.tracks.get('ace:t1')!, 150).position // half way
+    store.applyUpdate({ rev: 2, now: 150, set: [shifted()], remove: [] }) // now it has not left yet
+    const t = store.tracks.get('ace:t1')!
+    assert.deepEqual(displayAt(t, 150).position, before)
+    assert.notDeepEqual(displayAt(t, 150).position, placeAt(t, 150).position)
+    assert.deepEqual(displayAt(t, 150 + GLIDE_S), placeAt(t, 150 + GLIDE_S))
+  })
+
+  it('starts from where the train is drawn when another update comes mid-glide', () => {
+    clock(0)
+    const store = new TrainStore()
+    store.applySnapshot({ rev: 1, now: 150, trains: [record()] })
+    store.applyUpdate({ rev: 2, now: 150, set: [shifted()], remove: [] })
+    const drawn = displayAt(store.tracks.get('ace:t1')!, 152).position
+    clock(2000)
+    store.applyUpdate({ rev: 3, now: 152, set: [shifted({ t0: 140, t1: 240 })], remove: [] })
+    near(displayAt(store.tracks.get('ace:t1')!, store.now()).position[0], drawn[0], 1e-6)
+    near(displayAt(store.tracks.get('ace:t1')!, store.now()).position[1], drawn[1], 1e-6)
+  })
+
+  it('does not make trains that come back in a snapshot jump', () => {
+    clock(0)
+    const store = new TrainStore()
+    store.applySnapshot({ rev: 1, now: 150, trains: [record()] })
+    const before = placeAt(store.tracks.get('ace:t1')!, 150).position
+    store.applySnapshot({ rev: 9, now: 150, trains: [shifted()] })
+    assert.deepEqual(displayAt(store.tracks.get('ace:t1')!, 150).position, before)
+  })
+
+  it('does not glide a train that has just appeared', () => {
+    clock(0)
+    const store = new TrainStore()
+    store.applySnapshot({ rev: 1, now: 100, trains: [] })
+    store.applyUpdate({ rev: 2, now: 100, set: [record()], remove: [] })
+    assert.equal(store.tracks.get('ace:t1')?.glide, undefined)
   })
 })
 

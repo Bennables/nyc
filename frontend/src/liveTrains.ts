@@ -23,7 +23,23 @@ export interface Track extends TrainRecord {
   cumulative: number[]
   /** The direction of each stretch of the path, in degrees clockwise from north. One fewer than the points. */
   bearings: number[]
+  /**
+   * Set when this track replaced an older one for the same train. The train is drawn from where
+   * the old track had it and eases onto this one (see `displayAt`), so a corrected prediction
+   * moves the train smoothly instead of making it jump.
+   */
+  glide?: Glide
 }
+
+export interface Glide {
+  /** Where the train was being drawn when the new track arrived. */
+  from: [number, number]
+  /** The server's time then, in epoch seconds. */
+  startedAt: number
+}
+
+/** How long a train takes to ease from where it was drawn onto its new track, in seconds. */
+export const GLIDE_S = 5
 
 export interface SnapshotMessage {
   rev: number
@@ -83,6 +99,23 @@ export function placeAt(t: Track, now: number): Placement {
   return { position: [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f], bearing: bearings[i - 1] }
 }
 
+/**
+ * Where a train should be drawn at `now`: where `placeAt` puts it, except for the first GLIDE_S
+ * seconds after a new track replaced an old one. Then it is drawn part way from where the old track
+ * had it. The share of the way grows smoothly from nothing to all of it, and the target keeps
+ * moving along the train's track meanwhile, so the train never has to catch up afterwards.
+ */
+export function displayAt(t: Track, now: number): Placement {
+  const target = placeAt(t, now)
+  if (!t.glide) return target
+  const progress = Math.min(Math.max((now - t.glide.startedAt) / GLIDE_S, 0), 1)
+  if (progress >= 1) return target
+  const k = progress * progress * (3 - 2 * progress) // smoothstep: starts and ends gently
+  const [x0, y0] = t.glide.from
+  const [x1, y1] = target.position
+  return { position: [x0 + (x1 - x0) * k, y0 + (y1 - y0) * k], bearing: target.bearing }
+}
+
 /** Where a train is at `now` (epoch seconds). */
 export function positionAt(t: Track, now: number): [number, number] {
   return placeAt(t, now).position
@@ -111,15 +144,24 @@ export class TrainStore {
     this.synced = true
   }
 
+  /** The track for a record, easing from where the train it replaces is being drawn, if there is one. */
+  private replacing(record: TrainRecord, previous: Track | undefined): Track {
+    const next = track(record)
+    if (previous) next.glide = { from: displayAt(previous, this.now()).position, startedAt: this.now() }
+    return next
+  }
+
   applySnapshot(msg: SnapshotMessage) {
     this.syncClock(msg.now)
+    // A snapshot after a dropped connection must not make every train jump either.
+    const previous = new Map(this.tracks)
     this.tracks.clear()
-    for (const r of msg.trains) this.tracks.set(r.id, track(r))
+    for (const r of msg.trains) this.tracks.set(r.id, this.replacing(r, previous.get(r.id)))
   }
 
   applyUpdate(msg: UpdateMessage) {
     this.syncClock(msg.now)
-    for (const r of msg.set) this.tracks.set(r.id, track(r))
+    for (const r of msg.set) this.tracks.set(r.id, this.replacing(r, this.tracks.get(r.id)))
     for (const id of msg.remove) this.tracks.delete(id)
   }
 
@@ -148,7 +190,7 @@ export function trainFeatures(
   for (const t of store.tracks.values()) {
     const route = routes.get(t.route)
     if (!route) continue
-    const { position, bearing } = placeAt(t, now)
+    const { position, bearing } = displayAt(t, now)
     features.push({
       type: 'Feature',
       properties: {
