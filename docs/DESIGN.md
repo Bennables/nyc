@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.3.1
+Version: 0.3.2
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -420,6 +420,7 @@ The old in-memory design took about 5 seconds.
 | `GET /api/bus/routes/{id}/line`    | GeoJSON lines of one bus route                                    | Yes, per route  |
 | `GET /api/bus/groups/{group}/lines`| GeoJSON lines of every route in one bus group                     | Yes, per group  |
 | `GET /api/bus/stops/cells/{x}/{y}` | GeoJSON points for the bus stops in one grid cell                 | Yes, per cell   |
+| `GET /api/bus/stops/cells?cells=`  | Several grid cells at once, as `{"cells": {"x:y": GeoJSON}}`      | Yes, per cell   |
 | `GET /api/search/stops?q=&limit=`  | Bus stops whose name contains `q`, names that start with it first | No              |
 
 Unknown ids return 404, and a subway route id given to the bus line endpoint is also a 404. So is an unknown or subway group name given to the group endpoint.
@@ -428,6 +429,14 @@ The bus rows are loaded on request (section 9.9), so a page load does not carry 
 The earlier all-at-once endpoints, `/api/lines` and `/api/bus/stops`, were removed in 0.3.0.
 
 A cell outside the area that has stops is answered as empty and is not stored, so requests for made-up cells cannot fill the cache.
+
+The batch endpoint is what the browser uses, so a new area of the map costs one request, not one per cell.
+`cells` is a comma-separated list of `x:y` pairs, for example `cells=-1480:814,-1479:814`.
+Repeats are ignored, and at most 40 cells are accepted (the browser asks for at most 25).
+A malformed pair or too many cells is a 422.
+Every cell asked for is in the answer, empty ones included, so the browser can tell "no stops here" from "not loaded".
+Each cell is cached on its own, under the same key as the single-cell endpoint, so the two share entries and a batch of mostly cached cells is cheap.
+The answer for a batch has its own ETag, but the URL differs with the area, so a browser rarely revalidates one.
 The extent of the area is itself cached, and is worked out from the data, not written into the code.
 Stop search escapes `%` and `_`, so they are searched for as text, takes at least 2 characters, and returns at most 20 hits.
 
@@ -472,7 +481,7 @@ No pub/sub is wired yet.
 ### 8.1 Key design
 
 - Entries are stored at `{prefix}:v{version}:{name}`, for example `nyc:v1794937149542:subway-lines`.
-- The names are `routes`, `stations`, `summary`, `subway-lines`, `bus-cell-extent`, one `bus-line:{route}` per bus route, one `bus-group-lines:{group}` per bus group and one `bus-cell:{x}:{y}` per grid cell. A route or cell is stored the first time someone asks for it.
+- The names are `routes`, `stations`, `summary`, `subway-lines`, `bus-cell-extent`, one `bus-line:{route}` per bus route, one `bus-group-lines:{group}` per bus group and one `bus-cell:{x}:{y}` per grid cell. A route or cell is stored the first time someone asks for it, whether it was asked for alone or in a batch.
 - The current version is stored at `{prefix}:dataset_version`.
 - Entries never expire. The version, not a timer, decides freshness.
 - The default prefix is `nyc`. It is needed because the Redis instance is shared with other projects.
@@ -569,7 +578,8 @@ Station and stop opacity drops to 0.2 when they do not serve a highlighted route
 - Clicking a place selects it. Clicking empty map clears the selection.
 - Selecting a place flies the camera to it, with padding so it is not hidden behind the sidebar.
 - Highlighting routes fits the camera to their lines, once every picked bus route's line has arrived. Clearing the filter returns to the whole-city view.
-- Bus stops load by grid cell once the map is at zoom 13 or closer, in the cells on screen plus a margin of 20%, and each cell is requested only once. Turning the Bus layer on while zoomed in loads the cells on screen.
+- Bus stops load by grid cell once the map is at zoom 13 or closer, in the cells on screen plus a margin of 20%, and each cell is requested only once. All the cells the map newly shows are requested together, in one request. Turning the Bus layer on while zoomed in loads the cells on screen.
+- If a batch request fails, its cells are marked as not requested, so the next time the map shows them they are asked for again.
 - Selecting a place draws dashed lines to its official transfers and dotted lines to its nearby places.
 
 ### 9.5 Search
@@ -619,7 +629,7 @@ After that, data arrives only when it is needed:
 | The user                                                 | The app fetches                                                 |
 | -------------------------------------------------------- | --------------------------------------------------------------- |
 | Picks a bus route (chip, search, or a stop's route list) | That route's line, once. Picking it again uses the stored copy. |
-| Zooms or pans to zoom 13 or closer                       | The bus stop cells now on screen that it has not loaded yet     |
+| Zooms or pans to zoom 13 or closer                       | The bus stop cells now on screen that it has not loaded yet, in one request |
 | Types in the search box                                  | Matching bus stops, after a 200 ms pause                        |
 | Selects a station or bus stop                            | That place's details (transfers and nearby places)              |
 | Zooms or pans anywhere                                   | Only CARTO basemap tiles, plus the cells above                  |
@@ -723,6 +733,7 @@ These shaped the current design and are worth remembering.
 | Basemap detail              | Remove building, side street, rail and small label layers from CARTO's style in the frontend                  | Keep full detail, a different basemap provider, a detail toggle | Keeps the familiar basemap but lets the transit lines stand out. No new service |
 | Bus data loading            | Bus stops by map area on request, bus lines per open group or picked route on request (changed in 0.3.1)                           | Everything at page load, stops and lines both by area           | The page load was 706 KB gzipped, 97% of it bus stops and lines. Stops are invisible below zoom 13 anyway |
 | Area for bus stops          | Fixed grid cells of 1/20 degree, one cached entry per cell                                                    | The exact screen rectangle                                      | Fixed cells are shared by every user and cacheable in Redis. A rectangle is different every time |
+| Requests for cells          | One request for all the cells the map newly shows, each still cached on its own (added in 0.3.2)              | One request per cell                                            | A first look at zoom 13 took 12 requests. Per-cell cache entries are kept, so a batch shares them with the single-cell endpoint |
 | Bus stop search             | On the server                                                                                                 | Only stops already loaded                                       | Stops are not all in the browser, and search should find any of them |
 | Route groups in the sidebar | All ten collapsed at start (changed in 0.2.2)                                                                 | Expanded, or subway always visible                              | 374 routes make the sidebar very long. Collapsed, the list fits on one screen |
 | Loader parallelism          | One process per bus feed                                                                                      | Single process                                                  | The feeds are independent and parsing dominates the load |
@@ -748,7 +759,6 @@ These shaped the current design and are worth remembering.
 - **Bundle size.** The frontend ships about 1.35 MB of JavaScript with no splitting.
 - **Development setup only.** There is no authentication, rate limiting, CORS policy (the dev proxy avoids needing one), container image, CI or monitoring.
 - **Loaded data is never released.** Bus stop cells and route lines stay in the browser for the session. That is bounded, at about 5 MB raw even if everything were loaded, but a long session on a small device would not shrink it.
-- **A burst of cell requests.** The first time the map shows a new area at zoom 13, it requests several cells at once (about 6 to 14). Each is cached on the server, and one request per cell keeps the API simple. A single request for several cells would be a refinement.
 - **Accessibility is partial.** Search, chips and panels have labels and keyboard support, but the map itself is not keyboard-navigable.
 - **The basemap simplification depends on CARTO's layer ids.** If CARTO renames layers, the removed layers would reappear (the map still works), and the id patterns in `basemap.ts` would need updating. The map also waits for one extra small request, the style file, before it appears.
 - **Basemap tiles come from a third party, with usage terms.** Zooming and panning request vector tiles from CARTO's CDN, so the map needs internet access, and the browser caches tiles for 30 days. According to CARTO's FAQ (checked 2026-11-16):
