@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
 import { useBasemapStyle } from '../basemap'
+import { busFeatures, type BusFleet } from '../liveBuses'
 import { displayAt, trainFeatures, type TrainProps, type TrainStore } from '../liveTrains'
 import { ARROW_PREFIX, drawArrowsOnDemand } from '../trainArrow'
 import { MAP_COLORS, useSystemTheme } from '../theme'
@@ -58,6 +59,8 @@ interface Props {
   onViewport: (view: Viewport) => void
   /** The live subway trains. The map moves them along their tracks as time passes. */
   trains: TrainStore
+  /** The live buses of the route groups being shown. The map draws those on `shownBusRoutes`. */
+  buses: BusFleet
   /** The train the camera is locked on to, if any. */
   followedTrain: string | null
   onSelectTrain: (id: string) => void
@@ -90,6 +93,7 @@ export function TransitMap({
   busLinesPending,
   onViewport,
   trains,
+  buses,
   followedTrain,
   onSelectTrain,
   onUnfollow,
@@ -163,6 +167,12 @@ export function TransitMap({
     })
   }, [followedTrain, trains])
 
+  // The tick below runs outside React, so it reads the routes being shown from here.
+  const shownBusRef = useRef(shownBusRoutes)
+  useEffect(() => {
+    shownBusRef.current = shownBusRoutes
+  }, [shownBusRoutes])
+
   // Move the trains. They change every frame, so they are written straight to the map's source
   // instead of going through React. Before the map exists, and while a new style is loading, there
   // is no source yet and the frame is skipped.
@@ -177,6 +187,8 @@ export function TransitMap({
       const source = map?.getSource('trains') as GeoJSONSource | undefined
       const now = trains.now()
       source?.setData(trainFeatures(trains, now, routeById))
+      const busSource = map?.getSource('buses') as GeoJSONSource | undefined
+      busSource?.setData(busFeatures(buses, shownBusRef.current, routeById))
       // Keep the followed train in the middle of the visible map. This waits while the camera is
       // flying to the train or the person is zooming, which a jump would cut short.
       const followed = followedRef.current && trains.tracks.get(followedRef.current)
@@ -186,7 +198,7 @@ export function TransitMap({
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [trains, routeById])
+  }, [trains, buses, routeById])
 
   // Fly to the selected station or stop.
   useEffect(() => {
@@ -511,6 +523,55 @@ export function TransitMap({
                 'text-opacity': placeOpacity,
               }}
             />
+      </Source>
+
+      {/* Live buses, below the trains. Only the routes being shown are in the source, and the
+          features are replaced about ten times a second, like the trains. A bus has no click
+          target: the stops and lines already answer what a rider asks. */}
+      <Source id="buses" type="geojson" data={NO_TRAINS}>
+        <Layer
+          id="bus-arrows"
+          type="symbol"
+          minzoom={12}
+          layout={{
+            visibility: show(layers.bus),
+            'icon-image': ['concat', ARROW_PREFIX, ['get', 'text_color'], '|', ['get', 'color']],
+            'icon-rotate': ['get', 'bearing'],
+            'icon-rotation-alignment': 'map',
+            'icon-pitch-alignment': 'map',
+            // The arrow starts 12 px (times its size) from the middle, so it clears a marker whose
+            // radius is a little less than that: size = (radius + 1) / 12.
+            'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.46, 14, 0.6, 16, 0.85, 18, 1.2],
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+          }}
+          filter={['has', 'bearing']}
+        />
+        <Layer
+          id="buses"
+          type="circle"
+          layout={{ visibility: show(layers.bus) }}
+          paint={{
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 4.5, 14, 6, 16, 9, 18, 13],
+            'circle-color': ['get', 'color'],
+            'circle-stroke-color': colors.casing,
+            'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.75, 13, 1.25, 16, 2],
+          }}
+        />
+        <Layer
+          id="bus-labels"
+          type="symbol"
+          minzoom={15.5}
+          layout={{
+            visibility: show(layers.bus),
+            'text-field': ['get', 'label'],
+            'text-font': FONT,
+            'text-size': ['interpolate', ['linear'], ['zoom'], 15.5, 7, 16, 8, 18, 12],
+            'text-allow-overlap': true,
+            'text-ignore-placement': true,
+          }}
+          paint={{ 'text-color': ['get', 'text_color'] }}
+        />
       </Source>
 
       {/* Trains are drawn above the stations. A route's trains follow the route filter, like its

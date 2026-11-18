@@ -7,6 +7,7 @@ import { TrainPanel } from './components/TrainPanel'
 import type { Mode, PlaceDetail, Selection } from './types'
 import { useBusLines } from './useBusLines'
 import { useBusStops } from './useBusStops'
+import { useLiveBuses } from './useLiveBuses'
 import { useLiveTrains, type LiveStatus } from './useLiveTrains'
 import { useTransitData } from './useTransitData'
 
@@ -18,9 +19,24 @@ const nf = new Intl.NumberFormat('en-US')
 const mapChunk = import('./components/TransitMap')
 const TransitMap = lazy(() => mapChunk.then((m) => ({ default: m.TransitMap })))
 
-function LiveStatus({ enabled, status, count }: { enabled: boolean; status: LiveStatus; count: number }) {
+const NO_GROUPS: ReadonlySet<string> = new Set()
+
+/** What the status line says about the buses, when any are being followed. */
+function busText(streaming: boolean, status: LiveStatus, count: number): string | null {
+  if (!streaming) return null
+  if (status === 'live') return count > 0 ? `${nf.format(count)} buses` : 'no buses running'
+  return status === 'connecting' ? 'connecting to buses...' : 'buses unavailable'
+}
+
+function LiveStatus(props: {
+  enabled: boolean
+  status: LiveStatus
+  count: number
+  buses: { streaming: boolean; status: LiveStatus; count: number }
+}) {
+  const { enabled, status, count } = props
   // Always one line, so the sidebar does not shift when the subway layer is turned on or off.
-  const text = !enabled
+  const trains = !enabled
     ? 'Live trains paused'
     : status === 'live'
       ? count > 0
@@ -29,9 +45,10 @@ function LiveStatus({ enabled, status, count }: { enabled: boolean; status: Live
       : status === 'connecting'
         ? 'Connecting to live trains...'
         : 'Live trains unavailable'
+  const buses = busText(props.buses.streaming, props.buses.status, props.buses.count)
   return (
     <p className={`muted live-status${enabled && status === 'live' ? ' is-live' : ''}`} role="status">
-      {text}
+      {buses ? `${trains} · ${buses}` : trains}
     </p>
   )
 }
@@ -81,6 +98,18 @@ export default function App() {
     for (const r of routeById.values()) if (r.mode === 'bus' && busGroupsOpen.has(r.group)) shown.add(r.id)
     return shown
   }, [activeRoutes, busGroupsOpen, routeById])
+
+  // Live buses are streamed a route group at a time, for the groups of the routes being shown.
+  const busGroupsStreamed = useMemo(() => {
+    const groups = new Set<string>()
+    if (layers.bus)
+      for (const id of shownBusRoutes) {
+        const route = routeById.get(id)
+        if (route) groups.add(route.group)
+      }
+    return groups.size > 0 ? groups : NO_GROUPS
+  }, [layers.bus, shownBusRoutes, routeById])
+  const liveBuses = useLiveBuses(busGroupsStreamed)
 
   const toggleGroup = (group: string, open: boolean) =>
     setOpenGroups((prev) => {
@@ -167,7 +196,12 @@ export default function App() {
               {nf.format(data.summary.bus_stops)} bus stops · {data.routes.length} routes
             </p>
           )}
-          <LiveStatus enabled={layers.subway} status={live.status} count={live.count} />
+          <LiveStatus
+            enabled={layers.subway}
+            status={live.status}
+            count={live.count}
+            buses={{ streaming: busGroupsStreamed.size > 0, status: liveBuses.status, count: liveBuses.count }}
+          />
         </header>
 
         {state.status === 'loading' && <p className="muted status">Loading transit data...</p>}
@@ -238,6 +272,7 @@ export default function App() {
             busLinesPending={busLines.loading.size > 0}
             onViewport={(view) => layers.bus && busStops.request(view)}
             trains={live.store}
+            buses={liveBuses.fleet}
             followedTrain={followedTrain}
             onSelectTrain={followTrain}
             onUnfollow={() => setFollowedTrain(null)}

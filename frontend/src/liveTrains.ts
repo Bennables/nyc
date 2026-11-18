@@ -1,24 +1,28 @@
 import type { Feature, FeatureCollection, Point } from 'geojson'
 import type { Route } from './types.ts'
 
-/** One train as the API sends it (see backend/app/trains.py). */
-export interface TrainRecord {
+/** Anything that moves along a path between two times: a train or a bus. */
+export interface MoverRecord {
   id: string
   route: string
+  /** The track, as [lon, lat] points. */
+  path: [number, number][]
+  /** Epoch seconds: it is at the start of `path` until t0, and at its end from t1. */
+  t0: number
+  t1: number
+}
+
+/** One train as the API sends it (see backend/app/trains.py). */
+export interface TrainRecord extends MoverRecord {
   /** "N" or "S", the direction the feed gives the trip, when it gives one. */
   dir: string | null
   /** The station ids at either end of `path`. They are the same when the train is not between two. */
   from: string
   to: string
-  /** The track from station `from` to station `to`, as [lon, lat] points. */
-  path: [number, number][]
-  /** Epoch seconds: the train is at the start of `path` until t0, and at its end from t1. */
-  t0: number
-  t1: number
 }
 
-/** A train with its path measured, so it can be placed on it quickly, many times a second. */
-export interface Track extends TrainRecord {
+/** A mover with its path measured, so it can be placed on it quickly, many times a second. */
+export type Track<R extends MoverRecord = TrainRecord> = R & {
   /** Distance from the start of the path to each of its points, in metres. */
   cumulative: number[]
   /** The direction of each stretch of the path, in degrees clockwise from north. One fewer than the points. */
@@ -41,23 +45,24 @@ export interface Glide {
 /** How long a train takes to ease from where it was drawn onto its new track, in seconds. */
 export const GLIDE_S = 5
 
-export interface SnapshotMessage {
+/** The streams call what they carry `trains`, buses included. */
+export interface SnapshotMessage<R extends MoverRecord = TrainRecord> {
   rev: number
   now: number
-  trains: TrainRecord[]
+  trains: R[]
 }
 
-export interface UpdateMessage {
+export interface UpdateMessage<R extends MoverRecord = TrainRecord> {
   rev: number
   now: number
-  set: TrainRecord[]
+  set: R[]
   remove: string[]
 }
 
 const M_PER_DEG_LAT = 110_574
 const M_PER_DEG_LON_AT_EQUATOR = 111_320
 
-export function track(record: TrainRecord): Track {
+export function track<R extends MoverRecord>(record: R): Track<R> {
   // A repeated point has no direction and no length, so it is dropped.
   const path = record.path.filter((p, i) => i === 0 || p[0] !== record.path[i - 1][0] || p[1] !== record.path[i - 1][1])
   const lat0 = path.reduce((sum, p) => sum + p[1], 0) / Math.max(path.length, 1)
@@ -84,7 +89,7 @@ export interface Placement {
  * proportion to the time elapsed. Before it leaves it already faces the way it will go, and once
  * it has arrived it keeps facing the way it came.
  */
-export function placeAt(t: Track, now: number): Placement {
+export function placeAt(t: Track<MoverRecord>, now: number): Placement {
   const { path, cumulative, bearings } = t
   const total = cumulative[cumulative.length - 1]
   if (path.length === 1) return { position: path[0], bearing: null }
@@ -105,7 +110,7 @@ export function placeAt(t: Track, now: number): Placement {
  * had it. The share of the way grows smoothly from nothing to all of it, and the target keeps
  * moving along the train's track meanwhile, so the train never has to catch up afterwards.
  */
-export function displayAt(t: Track, now: number): Placement {
+export function displayAt(t: Track<MoverRecord>, now: number): Placement {
   const target = placeAt(t, now)
   if (!t.glide) return target
   const progress = Math.min(Math.max((now - t.glide.startedAt) / GLIDE_S, 0), 1)
@@ -117,24 +122,34 @@ export function displayAt(t: Track, now: number): Placement {
 }
 
 /** Where a train is at `now` (epoch seconds). */
-export function positionAt(t: Track, now: number): [number, number] {
+export function positionAt(t: Track<MoverRecord>, now: number): [number, number] {
   return placeAt(t, now).position
 }
 
-/** Every live train, kept up to date from the API's messages. */
-export class TrainStore {
-  readonly tracks = new Map<string, Track>()
+/**
+ * Every live train (or bus), kept up to date from the API's messages. `delayS` is how far behind
+ * real time it runs: the buses are shown a little in the past, so that there is always a stretch
+ * between two reports to play (see BUS_DELAY_S).
+ */
+export class TrainStore<R extends MoverRecord = TrainRecord> {
+  readonly tracks = new Map<string, Track<R>>()
   /** Server clock minus this browser's clock, in seconds, so trains do not depend on its clock. */
   private skew = 0
   private synced = false
+
+  private readonly delayS: number
+
+  constructor(delayS = 0) {
+    this.delayS = delayS
+  }
 
   get size(): number {
     return this.tracks.size
   }
 
-  /** The server's time now, in epoch seconds. */
+  /** The server's time now, in epoch seconds, less the delay. */
   now(): number {
-    return Date.now() / 1000 + this.skew
+    return Date.now() / 1000 + this.skew - this.delayS
   }
 
   private syncClock(serverNow: number) {
@@ -145,13 +160,13 @@ export class TrainStore {
   }
 
   /** The track for a record, easing from where the train it replaces is being drawn, if there is one. */
-  private replacing(record: TrainRecord, previous: Track | undefined): Track {
+  private replacing(record: R, previous: Track<R> | undefined): Track<R> {
     const next = track(record)
     if (previous) next.glide = { from: displayAt(previous, this.now()).position, startedAt: this.now() }
     return next
   }
 
-  applySnapshot(msg: SnapshotMessage) {
+  applySnapshot(msg: SnapshotMessage<R>) {
     this.syncClock(msg.now)
     // A snapshot after a dropped connection must not make every train jump either.
     const previous = new Map(this.tracks)
@@ -159,7 +174,7 @@ export class TrainStore {
     for (const r of msg.trains) this.tracks.set(r.id, this.replacing(r, previous.get(r.id)))
   }
 
-  applyUpdate(msg: UpdateMessage) {
+  applyUpdate(msg: UpdateMessage<R>) {
     this.syncClock(msg.now)
     for (const r of msg.set) this.tracks.set(r.id, this.replacing(r, this.tracks.get(r.id)))
     for (const id of msg.remove) this.tracks.delete(id)
