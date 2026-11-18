@@ -3,44 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from google.transit import gtfs_realtime_pb2 as pb
 
 from app import realtime, trains
 from app.realtime import IN_TRANSIT_TO, STOPPED_AT, Observation, StopTime
 from app.segments import Polyline, path_between
-
-# ---- building feeds ---------------------------------------------------------------------------
-
-
-def feed_bytes(vehicles: list[dict] = (), trip_updates: list[dict] = ()) -> bytes:
-    msg = pb.FeedMessage()
-    msg.header.gtfs_realtime_version = "2.0"
-    msg.header.timestamp = 1_000
-    n = 0
-    for tu in trip_updates:
-        e = msg.entity.add()
-        n += 1
-        e.id = str(n)
-        e.trip_update.trip.trip_id = tu["trip"]
-        e.trip_update.trip.route_id = tu.get("route", "A")
-        for stop, arrival, departure in tu["stops"]:
-            u = e.trip_update.stop_time_update.add()
-            u.stop_id = stop
-            if arrival:
-                u.arrival.time = arrival
-            if departure:
-                u.departure.time = departure
-    for v in vehicles:
-        e = msg.entity.add()
-        n += 1
-        e.id = str(n)
-        e.vehicle.trip.trip_id = v["trip"]
-        e.vehicle.trip.route_id = v.get("route", "A")
-        e.vehicle.stop_id = v["stop"]
-        e.vehicle.current_status = pb.VehiclePosition.VehicleStopStatus.Value(v["status"])
-        e.vehicle.current_stop_sequence = v.get("seq", 1)
-        e.vehicle.timestamp = v.get("ts", 990)
-    return msg.SerializeToString()
+from tests.live_helpers import EAST, feed_bytes, small_network
 
 
 def test_parse_joins_vehicle_with_its_trip_update():
@@ -82,8 +49,6 @@ def test_garbage_is_rejected():
 
 # ---- track between stations -------------------------------------------------------------------
 
-# A line running east along latitude 40.70, with stations on or near it.
-EAST = Polyline([(-74.00, 40.70), (-73.99, 40.70), (-73.98, 40.70), (-73.97, 40.70)])
 A, B, C = (-74.00, 40.70), (-73.985, 40.7002), (-73.97, 40.70)
 
 
@@ -122,17 +87,10 @@ def test_a_polyline_needs_two_points():
 
 # ---- observation to record --------------------------------------------------------------------
 
-STATIONS = {
-    "A01": (-74.00, 40.70),
-    "A02": (-73.99, 40.70),
-    "A03": (-73.98, 40.70),
-    "A04": (-73.97, 40.70),
-}
-
 
 @pytest.fixture
 def network() -> trains.Network:
-    return trains.Network(STATIONS, {"A": [EAST]})
+    return small_network()
 
 
 def obs(stop: str, status: str, *, ahead=(), seq=10, ts=1_000, trip="t1") -> Observation:

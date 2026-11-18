@@ -1,0 +1,216 @@
+"""Polls the MTA subway realtime feeds and publishes train changes: `uv run python -m app.ingest`.
+
+Every interval it fetches the eight subway feeds, works out where each train is, compares that
+with what Redis already holds, and publishes only the difference (see app/live.py). It is the one
+process that talks to the MTA, however many browsers are watching.
+
+The static dataset must be loaded first (`python -m app.loader`), because train positions are
+worked out from the stations and line shapes in Postgres.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+
+import httpx
+import redis
+
+from . import repo, trains
+from .cache import make_client
+from .db import make_pool
+from .live import LiveKeys, LiveStore
+from .realtime import parse_feed
+from .segments import Polyline
+from .settings import Settings
+
+log = logging.getLogger("app.ingest")
+
+BASE_URL = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/"
+# Feed name -> path under BASE_URL. These need no API key. The name is part of every train id.
+SUBWAY_FEEDS: Mapping[str, str] = {
+    "123456s": "nyct%2Fgtfs",
+    "ace": "nyct%2Fgtfs-ace",
+    "bdfm": "nyct%2Fgtfs-bdfm",
+    "g": "nyct%2Fgtfs-g",
+    "jz": "nyct%2Fgtfs-jz",
+    "nqrw": "nyct%2Fgtfs-nqrw",
+    "l": "nyct%2Fgtfs-l",
+    "si": "nyct%2Fgtfs-si",
+}
+
+Fetch = Callable[[str], bytes]  # feed name -> the feed's bytes, raising on failure
+
+
+@dataclass(slots=True)
+class FeedReport:
+    feed: str
+    trains: int = 0
+    changed: int = 0
+    removed: int = 0
+    skipped: Counter[str] = field(default_factory=Counter)
+    rev: int | None = None
+    error: str | None = None
+
+
+class Ingestor:
+    def __init__(
+        self,
+        store: LiveStore,
+        network: trains.Network,
+        fetch: Fetch,
+        feeds: Mapping[str, str] = SUBWAY_FEEDS,
+        *,
+        stale_after_s: float = 180,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._store = store
+        self._network = network
+        self._fetch = fetch
+        self._feeds = list(feeds)
+        self._stale_after_s = stale_after_s
+        self._clock = clock
+        # A feed that has never worked counts as failing since the start, so trains left in Redis
+        # by an earlier run are cleared if it never comes up.
+        started = clock()
+        self._last_ok = {feed: started for feed in self._feeds}
+
+    def apply(self, feed: str, data: bytes) -> FeedReport:
+        """Process one fetched feed: compare with what is stored and publish the difference."""
+        report = FeedReport(feed)
+        try:
+            observations = parse_feed(data)
+        except ValueError as e:
+            return self.failed(feed, str(e))
+        previous = self._store.feed_records(feed)
+        current, report.skipped = trains.build_feed(feed, observations, self._network, previous)
+        changed, gone = trains.diff(previous, current)
+        report.trains, report.changed, report.removed = len(current), len(changed), len(gone)
+        report.rev = self._store.publish(changed, gone)
+        self._last_ok[feed] = self._clock()
+        return report
+
+    def failed(self, feed: str, error: str) -> FeedReport:
+        """Note that a feed could not be read. After a while its trains are taken off the map."""
+        report = FeedReport(feed, error=error)
+        if self._clock() - self._last_ok[feed] > self._stale_after_s:
+            stale = list(self._store.feed_records(feed))
+            if stale:
+                report.removed = len(stale)
+                report.rev = self._store.publish([], stale)
+        return report
+
+    def cycle(self, pool: ThreadPoolExecutor | None = None) -> list[FeedReport]:
+        """Fetch every feed (at the same time when `pool` is given) and apply each one."""
+
+        def get(feed: str) -> bytes | Exception:
+            try:
+                return self._fetch(feed)
+            except Exception as e:  # one bad feed must not stop the others
+                return e
+
+        fetched = list(pool.map(get, self._feeds) if pool else map(get, self._feeds))
+        return [
+            self.failed(feed, f"{type(r).__name__}: {r}")
+            if isinstance(r, Exception)
+            else self.apply(feed, r)
+            for feed, r in zip(self._feeds, fetched, strict=True)
+        ]
+
+
+def load_network(settings: Settings) -> trains.Network:
+    pool = make_pool(settings, max_size=1)
+    try:
+        with pool.connection() as conn:
+            if repo.dataset_version(conn) is None:
+                raise RuntimeError("No dataset in Postgres. Run: uv run python -m app.loader")
+            stations, lines = repo.subway_geometry(conn)
+    finally:
+        pool.close()
+    return trains.Network(stations, {r: [Polyline(c) for c in cs] for r, cs in lines.items()})
+
+
+def summarize(reports: list[FeedReport], seconds: float) -> str:
+    ok = [r for r in reports if r.error is None]
+    parts = [
+        f"{len(ok)}/{len(reports)} feeds",
+        f"{sum(r.trains for r in ok)} trains",
+        f"{sum(r.changed for r in reports)} changed",
+        f"{sum(r.removed for r in reports)} removed",
+        f"{seconds:.1f}s",
+    ]
+    return ", ".join(parts)
+
+
+def run(settings: Settings, *, once: bool = False, interval_s: float | None = None) -> None:
+    client = make_client(settings.redis_url)
+    if client is None:
+        raise RuntimeError("REDIS_URL is not set, and live trains are published through Redis")
+    interval = interval_s if interval_s is not None else settings.live_poll_interval_s
+    network = load_network(settings)
+    store = LiveStore(client, LiveKeys.for_prefix(settings.cache_prefix), settings.live_ttl_s)
+
+    stop = threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stop.set())
+
+    with (
+        httpx.Client(
+            base_url=BASE_URL,
+            timeout=settings.live_fetch_timeout_s,
+            headers={"User-Agent": "nyc-transit-ingest"},
+        ) as http,
+        ThreadPoolExecutor(max_workers=len(SUBWAY_FEEDS)) as pool,
+    ):
+
+        def fetch(feed: str) -> bytes:
+            response = http.get(SUBWAY_FEEDS[feed])
+            response.raise_for_status()
+            return response.content
+
+        ingestor = Ingestor(store, network, fetch, stale_after_s=settings.live_stale_after_s)
+        log.info("Polling %d subway feeds every %gs", len(SUBWAY_FEEDS), interval)
+        while not stop.is_set():
+            started = time.monotonic()
+            try:
+                reports = ingestor.cycle(pool)
+            except redis.RedisError as e:
+                log.error("Redis unavailable (%s); trying again next cycle", e)
+            else:
+                elapsed = time.monotonic() - started
+                log.info(summarize(reports, elapsed))
+                for r in reports:
+                    if r.error:
+                        log.warning("Feed %s failed: %s", r.feed, r.error)
+                    for why, n in r.skipped.items():
+                        log.debug("Feed %s: skipped %d trains (%s)", r.feed, n, why)
+            if once:
+                break
+            stop.wait(max(0.0, interval - (time.monotonic() - started)))
+    client.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Publish live subway train positions to Redis.")
+    parser.add_argument("--once", action="store_true", help="poll one time and exit")
+    parser.add_argument("--interval", type=float, help="seconds between polls")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    run(Settings(), once=args.once, interval_s=args.interval)
+
+
+if __name__ == "__main__":
+    main()

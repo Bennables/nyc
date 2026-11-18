@@ -238,6 +238,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "gtfs-realtime-bindings" },
+    { name = "httpx" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic-settings" },
     { name = "redis" },
@@ -255,6 +256,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.163.1" },
     { name = "gtfs-realtime-bindings", specifier = ">=3.0.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.9" },
     { name = "pydantic-settings", specifier = ">=2.16.3" },
     { name = "redis", specifier = ">=8.1.0" },

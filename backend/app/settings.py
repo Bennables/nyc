@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     # Isolates everything in one Postgres schema; the tests use this to avoid touching real data.
     db_schema: str | None = None
     cache_prefix: str = "nyc"
+    # Live trains (see app/live.py and app/ingest.py).
+    live_poll_interval_s: int = 30
+    # How long the stored trains survive if the ingest worker stops, so a dead worker empties the
+    # map instead of leaving trains standing on it for ever.
+    live_ttl_s: int = 300
+    # A feed that has failed for this long has its trains taken off the map.
+    live_stale_after_s: int = 180
+    live_fetch_timeout_s: float = 10.0
 
     @field_validator("db_schema")
     @classmethod

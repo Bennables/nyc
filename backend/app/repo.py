@@ -128,6 +128,23 @@ def subway_lines_geojson(conn: psycopg.Connection) -> dict[str, Any]:
     )
 
 
+def subway_geometry(
+    conn: psycopg.Connection,
+) -> tuple[dict[str, tuple[float, float]], dict[str, list[list[tuple[float, float]]]]]:
+    """Station positions by id, and each subway route's line shapes, for placing live trains."""
+    stations = {
+        r["id"]: (r["lon"], r["lat"])
+        for r in conn.execute("SELECT id, lat, lon FROM subway_station").fetchall()
+    }
+    lines: dict[str, list[list[tuple[float, float]]]] = {}
+    for r in conn.execute(
+        "SELECT l.route_id, l.coords FROM line l JOIN route r ON r.id = l.route_id "
+        "WHERE r.mode = 'subway' ORDER BY l.id"
+    ).fetchall():
+        lines.setdefault(r["route_id"], []).append([(x, y) for x, y in r["coords"]])
+    return stations, lines
+
+
 def is_bus_route(conn: psycopg.Connection, route_id: str) -> bool:
     return (
         conn.execute("SELECT 1 FROM route WHERE id = %s AND mode = 'bus'", (route_id,)).fetchone()
