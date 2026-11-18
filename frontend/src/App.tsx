@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { api } from './api'
 import { RouteFilter } from './components/RouteFilter'
 import { StationPanel } from './components/StationPanel'
 import { StationSearch } from './components/StationSearch'
-import { TransitMap } from './components/TransitMap'
 import type { Mode, PlaceDetail, Selection } from './types'
 import { useBusLines } from './useBusLines'
 import { useBusStops } from './useBusStops'
 import { useTransitData } from './useTransitData'
 
 const nf = new Intl.NumberFormat('en-US')
+
+// The map and its library are most of the code (about 1 MB of the 1.3 MB), and the sidebar does not
+// need them. They load as a separate chunk. The download starts now, in parallel with the data
+// request, not once the data arrives, so the map is not delayed by loading it lazily.
+const mapChunk = import('./components/TransitMap')
+const TransitMap = lazy(() => mapChunk.then((m) => ({ default: m.TransitMap })))
 
 export default function App() {
   const state = useTransitData()
@@ -164,20 +169,22 @@ export default function App() {
       </aside>
 
       {data && (
-        <TransitMap
-          data={data}
-          layers={layers}
-          activeRoutes={activeRoutes}
-          selection={selection}
-          detail={detail}
-          onSelect={select}
-          busStops={busStops.stops}
-          busStopById={busStops.byId}
-          busLines={busLines.lines}
-          shownBusRoutes={shownBusRoutes}
-          busLinesPending={busLines.loading.size > 0}
-          onViewport={(view) => layers.bus && busStops.request(view)}
-        />
+        <Suspense fallback={<div className="map-loading" aria-hidden />}>
+          <TransitMap
+            data={data}
+            layers={layers}
+            activeRoutes={activeRoutes}
+            selection={selection}
+            detail={detail}
+            onSelect={select}
+            busStops={busStops.stops}
+            busStopById={busStops.byId}
+            busLines={busLines.lines}
+            shownBusRoutes={shownBusRoutes}
+            busLinesPending={busLines.loading.size > 0}
+            onViewport={(view) => layers.bus && busStops.request(view)}
+          />
+        </Suspense>
       )}
     </div>
   )
