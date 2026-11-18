@@ -7,6 +7,7 @@ The full design at an earlier version can be viewed from git with the command gi
 
 | Version | Date       | Kind   | What changed                                     | Commits                         | Details                           |
 | ------- | ---------- | ------ | ------------------------------------------------ | ------------------------------- | --------------------------------- |
+| 0.3.4   | 2026-11-18 | system | a script downloads the feeds                     | `e0b96ac`, `PENDING`            | [v0.3.4.md](versions/v0.3.4.md)   |
 | 0.3.3   | 2026-11-18 | system | the frontend is split into chunks                | `b024e88`, `40d4991`            | [v0.3.3.md](versions/v0.3.3.md)   |
 | 0.3.2   | 2026-11-18 | system | bus stop cells load in one batch                 | `886087f`, `8adedf5`, `785a31f` | [v0.3.2.md](versions/v0.3.2.md)   |
 | 0.3.1   | 2026-11-17 | system | opening a bus group loads all its lines          | `7f6229e`, `218852d`, `8f8a286` | [v0.3.1.md](versions/v0.3.1.md)   |

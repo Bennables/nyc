@@ -1,6 +1,6 @@
 # NYC Transit - Design Document
 
-Version: 0.3.3
+Version: 0.3.4
 Status: describes the system as built on 2026-11-16, with the subway feed and all six bus feeds loaded.
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
@@ -71,6 +71,7 @@ Postgres and Redis are existing Docker containers that this project shares with 
 | Proximity          | `backend/app/proximity.py`            | Derives walking links between nearby places. Pure functions. |
 | Geometry and names | `backend/app/geometry.py`, `names.py` | Line simplification and bus stop name cleanup. |
 | Loader             | `backend/app/loader.py`               | Migrates the schema, replaces table contents in one transaction, bumps the cache version. |
+| Feed downloader    | `backend/app/download_feeds.py`       | Downloads and checks the GTFS feeds into the repo root. Run before the loader. |
 | Database layer     | `backend/app/db.py`, `migrations/`    | Connection pool and a small SQL-file migrator. |
 | Repository         | `backend/app/repo.py`                 | All SQL queries used by the API. |
 | API                | `backend/app/main.py`, `schemas.py`   | HTTP endpoints, response caching, validation models. |
@@ -82,6 +83,7 @@ Postgres and Redis are existing Docker containers that this project shares with 
 All feeds are free MTA static GTFS schedule files, listed on the MTA developer page at https://www.mta.info/developers.
 They are kept in git-ignored folders at the repo root.
 Every download URL below was checked on 2026-11-16 and returned HTTP 200.
+`uv run python -m app.download_feeds` fetches the seven feeds marked "Loaded" (see section 3.0.1).
 
 ### 3.0 Sources
 
@@ -124,6 +126,25 @@ At the time of writing it holds Metrolink (Los Angeles) data, which is unrelated
 Git ignores every `/gtfs*/` folder.
 
 The subway feed and the bus feeds differ as follows. The five borough bus feeds were analyzed before they were loaded, and section 3.3 records that analysis and what was decided.
+
+### 3.0.1 Downloading the feeds
+
+`backend/app/download_feeds.py` downloads the seven feeds the loader reads.
+Its list of folder names is taken from `settings.py`, the same one the loader uses, so the two cannot drift apart.
+The URL of a feed is `https://rrgtfsfeeds.s3.amazonaws.com/{folder}.zip`.
+
+For each feed it:
+
+1. Downloads the zip into a staging folder in the destination, retrying network errors and 5xx answers twice, with pauses of 2 s and 4 s. A 404 or other 4xx answer is not retried.
+2. Checks it: it must be a zip, every file must pass its checksum, no path may point outside the folder, and `routes.txt`, `stops.txt`, `trips.txt`, `stop_times.txt` and `shapes.txt` must be present.
+3. Swaps it in for the old folder with renames, so there is never a moment with no feed in place. If the swap fails, the old folder is put back.
+4. Prints its size and the dates it covers, from `feed_info.txt`, and warns if it has expired or will within 30 days.
+
+A feed that fails any step is left as it was, the others still install, and the exit code is 1.
+Options: feed names to download only some, `--missing` to skip feeds already in place, and `--dest` to put them somewhere else.
+The staging folder is removed afterwards, and its name starts with `gtfs_`, so a run that was killed leaves nothing that git shows.
+
+Tested against the MTA's servers on 2026-11-18: all seven feeds downloaded in about 9 s (60 MB of zips), and the files were byte for byte the same as the ones already loaded.
 
 ### 3.1 Differences between the feeds
 
@@ -702,7 +723,7 @@ Bus folders that do not exist are skipped with a message, and with none present 
 ### 10.4 Running
 
 See the README for the exact commands.
-In short: start the containers, run `init_db.sh` once, run the loader, then start the API and the frontend.
+In short: start the containers, run `init_db.sh` once, download the feeds, run the loader, then start the API and the frontend.
 
 ## 11. Testing and quality
 
@@ -782,7 +803,7 @@ These shaped the current design and are worth remembering.
 - **Duplicate-looking results.** Many bus stops share a name (one per direction), so search can show near-identical rows.
 - **Shared infrastructure.** Postgres and Redis serve other projects too. A stopped Docker daemon, a removed Redis container or a volume cleanup affects this project.
 - **Redis is ephemeral.** `redis-stack` has no volume. That is fine for a cache but would not be for stored messages.
-- **Feeds are not in git.** A fresh clone cannot run until the two feed folders are supplied, and there is no download script.
+- **Feeds are not in git.** A fresh clone must run `python -m app.download_feeds` first. It needs internet access and the MTA's server being up, and it has no checksum to check the files against, because the MTA publishes none.
 - **Feeds expire.** The bus feeds are valid only to 2027-01-02 and the subway feed to 2027-05-15, so reload with current exports after that. The MTA replaces the bus files about four times a year.
 - **Bundle size.** The frontend still downloads about 1.34 MB of JavaScript (300 KB of it gzipped for MapLibre), because the map is the page. It is split into chunks (section 9.8) so the sidebar does not wait for it, but the total is unchanged.
 - **Development setup only.** There is no authentication, rate limiting, CORS policy (the dev proxy avoids needing one), container image, CI or monitoring.
@@ -831,7 +852,7 @@ That would settle the message shape and the browser delivery mechanism, which ar
 ├── README.md                  setup and run instructions
 ├── docs/DESIGN.md             this document
 ├── backend/
-│   ├── app/                   API, loader, parser, proximity, cache, DB layer
+│   ├── app/                   API, loader, feed downloader, parser, proximity, cache, DB layer
 │   ├── migrations/            numbered SQL files
 │   ├── scripts/init_db.sh     creates the role and database, writes .env
 │   ├── tests/                 pytest suite
