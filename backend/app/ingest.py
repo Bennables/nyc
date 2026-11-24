@@ -297,6 +297,7 @@ def run(
     once: bool = False,
     interval_s: float | None = None,
     log_stream: bool = False,
+    trains_only: bool = False,
 ) -> None:
     client = make_client(settings.redis_url)
     if client is None:
@@ -304,7 +305,9 @@ def run(
     interval = interval_s if interval_s is not None else settings.live_poll_interval_s
     network = load_network(settings)
     store = LiveStore(client, LiveKeys.for_prefix(settings.cache_prefix), settings.live_ttl_s)
-    bus_network = load_bus_network(settings) if settings.bustime_api_key else None
+    # Buses are the bulk of the live data, so `trains_only` skips them even when a key is set.
+    bus_key = None if trains_only else settings.bustime_api_key
+    bus_network = load_bus_network(settings) if bus_key else None
 
     stop = threading.Event()
     if threading.current_thread() is threading.main_thread():
@@ -330,8 +333,8 @@ def run(
 
         ingestor = Ingestor(store, network, fetch, stale_after_s=settings.live_stale_after_s)
         bus_ingestor: BusIngestor | None = None
-        if bus_network is not None and settings.bustime_api_key:
-            key = settings.bustime_api_key
+        if bus_network is not None and bus_key:
+            key = bus_key
 
             def fetch_buses() -> bytes:
                 try:
@@ -356,6 +359,8 @@ def run(
         log.info("Polling %d subway feeds every %gs", len(SUBWAY_FEEDS), interval)
         if bus_ingestor:
             log.info("Polling live buses too, in %d groups", bus_ingestor.group_count)
+        elif trains_only:
+            log.info("Trains only, so no live buses")
         else:
             log.info("No BUSTIME_API_KEY, so no live buses")
         while not stop.is_set():
@@ -392,13 +397,20 @@ def run(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Publish live subway train positions to Redis.")
+    parser = argparse.ArgumentParser(
+        description="Publish live subway train and bus positions to Redis."
+    )
     parser.add_argument("--once", action="store_true", help="poll one time and exit")
     parser.add_argument("--interval", type=float, help="seconds between polls")
     parser.add_argument(
         "--log-stream",
         action="store_true",
         help="print every train put into Redis, and every one removed, on each poll",
+    )
+    parser.add_argument(
+        "--trains-only",
+        action="store_true",
+        help="poll only the subway, even when BUSTIME_API_KEY is set (much less data to handle)",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
@@ -407,7 +419,13 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    run(Settings(), once=args.once, interval_s=args.interval, log_stream=args.log_stream)
+    run(
+        Settings(),
+        once=args.once,
+        interval_s=args.interval,
+        log_stream=args.log_stream,
+        trains_only=args.trains_only,
+    )
 
 
 if __name__ == "__main__":

@@ -140,6 +140,9 @@ Each train has an arrow showing which way it is heading, and clicking one locks 
 
 - Run it once with `uv run python -m app.ingest --once`, or at another pace with `--interval 15`.
 - Add `--log-stream` to print every train it puts into Redis, and every one it removes, on each poll.
+- With `BUSTIME_API_KEY` set in `backend/.env` (a free MTA Bus Time key), it also polls the live buses, which are published one route group at a time.
+  Add `--trains-only` to leave the buses out even when the key is set.
+  Buses are most of the live data, so this is the lighter way to run it for local testing.
 - Without the worker the map works as before, and the sidebar says "Live, no trains running", or "Live trains unavailable" if the API cannot reach Redis.
 - The stored trains expire 5 minutes after the worker last polled, so a dead worker empties the map.
 - The static data must be loaded first, because positions are worked out from the stations and line shapes in Postgres.
