@@ -45,6 +45,15 @@ export interface Glide {
 /** How long a train takes to ease from where it was drawn onto its new track, in seconds. */
 export const GLIDE_S = 5
 
+/** How often the trains and buses are written to the map, in milliseconds. */
+export const REDRAW_MS = 1000
+/** The same while a train is followed: the camera moves with it, so it must be redrawn as often. */
+export const FOLLOW_REDRAW_MS = 100
+
+export function redrawIntervalMs(following: boolean): number {
+  return following ? FOLLOW_REDRAW_MS : REDRAW_MS
+}
+
 /** The streams call what they carry `trains`, buses included. */
 export interface SnapshotMessage<R extends MoverRecord = TrainRecord> {
   rev: number

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it, mock } from 'node:test'
-import { displayAt, GLIDE_S, outlook, placeAt, positionAt, track, TrainStore, trainFeatures, type Track, type TrainRecord } from './liveTrains.ts'
+import { displayAt, FOLLOW_REDRAW_MS, GLIDE_S, outlook, placeAt, positionAt, redrawIntervalMs, REDRAW_MS, track, TrainStore, trainFeatures, type Track, type TrainRecord } from './liveTrains.ts'
 import type { Route } from './types.ts'
 
 const record = (over: Partial<TrainRecord> = {}): TrainRecord => ({
@@ -320,5 +320,14 @@ describe('trainFeatures', () => {
     store.applySnapshot({ rev: 1, now: 100, trains: [record({ route: 'SI' })] })
     const { features } = trainFeatures(store, 150, new Map([['SI', sir]]))
     assert.equal(features[0].properties.label, 'S')
+  })
+})
+
+describe('redrawIntervalMs', () => {
+  it('redraws once a second, and ten times a second while a train is followed', () => {
+    assert.equal(redrawIntervalMs(false), REDRAW_MS)
+    assert.equal(REDRAW_MS, 1000)
+    assert.equal(redrawIntervalMs(true), FOLLOW_REDRAW_MS)
+    assert.ok(FOLLOW_REDRAW_MS < REDRAW_MS)
   })
 })

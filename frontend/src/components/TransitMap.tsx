@@ -7,7 +7,7 @@ import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import MapGL, { Layer, NavigationControl, Popup, Source } from 'react-map-gl/maplibre'
 import { useBasemapStyle } from '../basemap'
 import { busFeatures, type BusFleet } from '../liveBuses'
-import { displayAt, trainFeatures, type TrainProps, type TrainStore } from '../liveTrains'
+import { displayAt, redrawIntervalMs, trainFeatures, type TrainProps, type TrainStore } from '../liveTrains'
 import { ARROW_PREFIX, drawArrowsOnDemand } from '../trainArrow'
 import { MAP_COLORS, useSystemTheme } from '../theme'
 import type {
@@ -29,8 +29,6 @@ const FONT = ['Montserrat Medium', 'Open Sans Regular', 'Noto Sans Regular']
 const ROUND = { 'line-cap': 'round', 'line-join': 'round' } as const
 // How far in to zoom when the map locks on to a train, if it is not in that far already.
 const FOLLOW_ZOOM = 15
-// Trains are redrawn this often. Slow enough to cost little, fast enough to look continuous.
-const TRAIN_FRAME_MS = 100
 const NO_TRAINS: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] }
 /** Room left for the sidebar, so a followed place is in the middle of what can be seen. */
 const mapPadding = () => {
@@ -181,7 +179,7 @@ export function TransitMap({
     let last = 0
     const tick = (time: number) => {
       frame = requestAnimationFrame(tick)
-      if (time - last < TRAIN_FRAME_MS) return
+      if (time - last < redrawIntervalMs(followedRef.current !== null)) return
       last = time
       const map = mapRef.current?.getMap()
       const source = map?.getSource('trains') as GeoJSONSource | undefined
