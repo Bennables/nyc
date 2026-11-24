@@ -1,4 +1,4 @@
-"""Download the MTA's static GTFS feeds into the repo root.
+"""Download the MTA's static GTFS feeds into the gtfs/ folder.
 
     uv run python -m app.download_feeds              # every feed, replacing what is there
     uv run python -m app.download_feeds --missing    # only the feeds that are not there yet
@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
-from .settings import DEFAULT_BUS_DIRS, DEFAULT_GTFS_DIR, REPO_ROOT
+from .settings import DEFAULT_BUS_DIRS, DEFAULT_GTFS_DIR, GTFS_DIR
 
 BASE_URL = "https://rrgtfsfeeds.s3.amazonaws.com"
 # The folder names are the settings' own, so this list cannot drift from what the loader reads.
@@ -154,8 +154,8 @@ def main(argv: Sequence[str] | None = None, *, today: date | None = None) -> int
     parser.add_argument(
         "--dest",
         type=Path,
-        default=REPO_ROOT,
-        help="folder to put the feeds in (default: repo root)",
+        default=GTFS_DIR,
+        help="folder to put the feeds in (default: gtfs/ in the repo root)",
     )
     parser.add_argument("--base-url", default=BASE_URL, help=argparse.SUPPRESS)  # for tests
     args = parser.parse_args(argv)

@@ -1,6 +1,6 @@
 .DS_Store
 # GTFS feeds are large downloads from the MTA; see README for where to get them.
-/gtfs*/
+/gtfs/
 .venv/
 __pycache__/
 .pytest_cache/

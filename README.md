@@ -6,8 +6,9 @@ Live subway trains are streamed to the map over Redis pub/sub, which is planned 
 
 ## Layout
 
-- `gtfs_subway/` and the bus feed folders (`gtfs_bx/`, `gtfs_b/`, `gtfs_m/`, `gtfs_q/`, `gtfs_si/`, `gtfs_busco/`) hold the MTA static GTFS feeds that the loader reads.
-  They are gitignored, so download them with `uv run python -m app.download_feeds` (see "Data sources").
+- `gtfs/` holds one folder per feed: `gtfs_subway/` and the bus feeds (`gtfs_bx/`, `gtfs_b/`, `gtfs_m/`, `gtfs_q/`, `gtfs_si/`, `gtfs_busco/`).
+  They are the MTA static GTFS feeds that the loader reads.
+  The folder is gitignored, so download the feeds with `uv run python -m app.download_feeds` (see "Data sources").
 - `backend/` is the FastAPI app, the GTFS loader, the SQL migrations and the tests.
 - `frontend/` is the Vite + React + TypeScript app using MapLibre GL.
 
@@ -31,7 +32,7 @@ All feeds are free MTA static GTFS schedule files, listed at https://www.mta.inf
 | `gtfs_q/`      | Bus, Queens        | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip      | Yes    |
 | `gtfs_si/`     | Bus, Staten Island | https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip     | Yes    |
 
-One command downloads all seven into the repo root:
+One command downloads all seven into `gtfs/`:
 
 ```sh
 cd backend
@@ -76,7 +77,7 @@ docker start pg5433 redis-stack
 cd backend
 uv sync
 ./scripts/init_db.sh                       # creates the nyc_transit role and database, writes .env
-uv run python -m app.download_feeds        # downloads the GTFS feeds into the repo root (about 10 seconds)
+uv run python -m app.download_feeds        # downloads the GTFS feeds into `gtfs/` (about 10 seconds)
 uv run python -m app.loader                # parses the feeds and loads Postgres (about 5 seconds)
 ```
 

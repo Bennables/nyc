@@ -94,7 +94,7 @@ The live path runs beside this one and shares only Redis and the API process (se
 | Proximity          | `backend/app/proximity.py`            | Derives walking links between nearby places. Pure functions. |
 | Geometry and names | `backend/app/geometry.py`, `names.py` | Line simplification and bus stop name cleanup. |
 | Loader             | `backend/app/loader.py`               | Migrates the schema, replaces table contents in one transaction, bumps the cache version. |
-| Feed downloader    | `backend/app/download_feeds.py`       | Downloads and checks the GTFS feeds into the repo root. Run before the loader. |
+| Feed downloader    | `backend/app/download_feeds.py`       | Downloads and checks the GTFS feeds into `gtfs/`. Run before the loader. |
 | Database layer     | `backend/app/db.py`, `migrations/`    | Connection pool and a small SQL-file migrator. |
 | Repository         | `backend/app/repo.py`                 | All SQL queries used by the API. |
 | API                | `backend/app/main.py`, `schemas.py`   | HTTP endpoints, response caching, validation models. |
@@ -110,7 +110,7 @@ The live path runs beside this one and shares only Redis and the API process (se
 ## 3. Data sources
 
 All feeds are free MTA static GTFS schedule files, listed on the MTA developer page at https://www.mta.info/developers.
-They are kept in git-ignored folders at the repo root.
+They are kept in one folder per feed, inside the git-ignored `gtfs/` folder at the repo root.
 Every download URL below was checked on 2026-11-16 and returned HTTP 200.
 `uv run python -m app.download_feeds` fetches the seven feeds marked "Loaded" (see section 3.0.1).
 
@@ -150,9 +150,8 @@ How the MTA describes the bus files (from the developer page):
 Terms: the MTA page states that the data feeds are free to use.
 It also says that using MTA logos, maps, symbols or other intellectual property requires a license, and that realtime feeds have their own terms and conditions.
 
-A folder named `gtfs/` may exist in the repo root.
-At the time of writing it holds Metrolink (Los Angeles) data, which is unrelated and not used.
-Git ignores every `/gtfs*/` folder.
+Git ignores the whole `/gtfs/` folder.
+The unused Long Island Rail Road and Metro-North feeds can sit there too, and nothing reads them.
 
 The subway feed and the bus feeds differ as follows. The five borough bus feeds were analyzed before they were loaded, and section 3.3 records that analysis and what was decided.
 
@@ -770,7 +769,7 @@ The application connects as `nyc_transit` only.
 
 Both `backend/.env.example` and `frontend/.env.example` document every setting, and a variable set in the shell overrides the `.env` file.
 
-The loader reads the feed folders from the repo root by default and accepts `--subway-dir`, a repeatable `--bus-dir` (earlier folders win where feeds overlap) and `--workers`.
+The loader reads the feed folders from `gtfs/` by default and accepts `--subway-dir`, a repeatable `--bus-dir` (earlier folders win where feeds overlap) and `--workers`.
 Bus folders that do not exist are skipped with a message, and with none present it loads the subway only.
 
 ### 10.4 Running
@@ -1060,7 +1059,8 @@ Against the real MTA feeds and a real browser on 2026-11-18, through the Vite pr
 │   └── .env.example           shape of the git-ignored .env
 ├── frontend/
 │   └── src/                   React app, components and map
-├── gtfs_subway/               git-ignored feed
-├── gtfs_busco/                git-ignored feed (MTA Bus Company)
-└── gtfs_bx, gtfs_b, gtfs_m, gtfs_q, gtfs_si   git-ignored borough bus feeds
+└── gtfs/                      git-ignored, one folder per feed
+    ├── gtfs_subway/
+    ├── gtfs_busco/            MTA Bus Company
+    └── gtfs_bx, gtfs_b, gtfs_m, gtfs_q, gtfs_si   borough bus feeds
 ```
