@@ -75,7 +75,7 @@ The live path runs beside this one and shares only Redis and the API process (se
                               |  one Lua script: update the hash, count a revision, publish
                               v
                       Redis (redis-stack)
-                      nyc:live:trains    hash of every train: the current state
+                      nyc:live:trains:*  a hash for each feed: the current state
                       nyc:live:updates   pub/sub channel: what just changed
                               |                      \
                               v                       \ read once when a browser connects
@@ -102,7 +102,7 @@ The live path runs beside this one and shares only Redis and the API process (se
 | Realtime parser    | `backend/app/realtime.py`             | Reads a GTFS-realtime feed into one observation per train: its stop, status and the stops ahead. Pure. |
 | Track segments     | `backend/app/segments.py`             | Cuts the stretch of a route's line shape between two stations. Pure. |
 | Train records      | `backend/app/trains.py`               | Turns an observation into a record the map can animate, and works out what changed since the last poll. Pure. |
-| Live store         | `backend/app/live.py`                 | The trains hash, the revision counter and the channel, and the Lua script that updates all three at once. |
+| Live store         | `backend/app/live.py`                 | One trains hash per feed, the revision counter and the channel, and the Lua script that updates a feed's hash, the counter and the channel at once. |
 | Ingest worker      | `backend/app/ingest.py`               | Polls the eight feeds and publishes the changes. A separate process: `python -m app.ingest`. |
 | Live hub           | `backend/app/hub.py`                  | Shares one Redis subscription between every browser connection of an API process, and builds the event streams. |
 | Frontend           | `frontend/src/`                       | Map, search, filters, detail panels and the live trains. |
@@ -970,17 +970,17 @@ An average record is 258 bytes with 5 path points, and the whole state is 160 KB
 
 | Key | Type | Content |
 | --- | --- | --- |
-| `{prefix}:live:trains` | hash | Train id to record, as JSON. The current state. Expires 300 s after the last poll |
+| `{prefix}:live:trains:{feed}` | hash | One per feed (`ace`, `bdfm`, ...). Train id to record, as JSON. The current state of that feed. Expires 300 s after the feed's last poll |
 | `{prefix}:live:rev` | counter | Goes up by one with every announced change |
 | `{prefix}:live:updates` | channel | One message per change: `{"rev", "set": [records], "remove": [ids]}` |
 
 The worker keeps no train state of its own.
-Each poll it reads the stored trains of that feed, builds the new records and compares them: a train is changed when its stretch differs or its times moved by more than 10 seconds, and removed when it has left the feed.
+Each poll it reads the stored trains of that feed, from the feed's own hash and no other, builds the new records and compares them: a train is changed when its stretch differs or its times moved by more than 10 seconds, and removed when it has left the feed.
 Only the changes are published, and a train that has not meaningfully changed keeps its stored record.
 Typically 40% of the trains change in a poll, which is 15 to 25 KB for the busiest feed and a few KB for the others.
 
 The hash update, the counter and the publish run as one Lua script (`live.py`).
-Because Redis runs a script without interruption, a reader that takes the counter and the hash together in a transaction always gets a pair that match.
+Because Redis runs a script without interruption, a reader that takes the counter and every feed's hash together in a transaction always gets a set that match.
 That is what lets a browser join the stream without missing or repeating a change.
 
 ### 14.4 API stream

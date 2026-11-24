@@ -57,7 +57,7 @@ def next_message(pubsub) -> dict:
 
 def test_a_change_is_stored_and_announced_with_a_revision(client, store):
     pubsub = listen(client, store)
-    rev = store.publish([rec("t1"), rec("t2")], [])
+    rev = store.publish("ace", [rec("t1"), rec("t2")], [])
     assert rev == 1
     message = next_message(pubsub)
     assert message["rev"] == 1 and message["remove"] == []
@@ -67,13 +67,13 @@ def test_a_change_is_stored_and_announced_with_a_revision(client, store):
 
 
 def test_revisions_go_up_by_one_per_change(client, store):
-    assert [store.publish([rec(f"t{i}")], []) for i in range(3)] == [1, 2, 3]
+    assert [store.publish("ace", [rec(f"t{i}")], []) for i in range(3)] == [1, 2, 3]
 
 
 def test_removed_trains_leave_the_hash_and_are_named_in_the_message(client, store):
-    store.publish([rec("t1"), rec("t2")], [])
+    store.publish("ace", [rec("t1"), rec("t2")], [])
     pubsub = listen(client, store)
-    store.publish([], ["ace:t1"])
+    store.publish("ace", [], ["ace:t1"])
     message = next_message(pubsub)
     assert message["set"] == [] and message["remove"] == ["ace:t1"]
     assert set(store.feed_records("ace")) == {"ace:t2"}
@@ -82,33 +82,65 @@ def test_removed_trains_leave_the_hash_and_are_named_in_the_message(client, stor
 def test_ids_that_need_escaping_survive(client, store):
     odd = 'ace:060700_A..S58R"\\'
     pubsub = listen(client, store)
-    store.publish([rec(odd.removeprefix("ace:"))], [])
-    store.publish([], [odd])
+    store.publish("ace", [rec(odd.removeprefix("ace:"))], [])
+    store.publish("ace", [], [odd])
     assert next_message(pubsub)["set"][0]["id"] == odd
     assert next_message(pubsub)["remove"] == [odd]
 
 
 def test_a_publish_with_nothing_to_say_changes_no_revision_and_sends_nothing(client, store):
-    store.publish([rec("t1")], [])
+    store.publish("ace", [rec("t1")], [])
     pubsub = listen(client, store)
-    assert store.publish([], []) is None
+    assert store.publish("ace", [], []) is None
     assert pubsub.get_message(timeout=0.3) is None
     assert int(client.get(store.keys.rev)) == 1
 
 
 def test_stored_trains_expire_unless_the_worker_keeps_refreshing_them(client, store):
-    store.publish([rec("t1")], [])
-    assert 0 < client.ttl(store.keys.trains) <= TTL_S
-    client.expire(store.keys.trains, 5)
-    store.publish([], [])  # the worker is alive and sees no change
-    assert client.ttl(store.keys.trains) > 5
+    store.publish("ace", [rec("t1")], [])
+    assert 0 < client.ttl(store.keys.hash_of("ace")) <= TTL_S
+    client.expire(store.keys.hash_of("ace"), 5)
+    store.publish("ace", [], [])  # the worker is alive and sees no change
+    assert client.ttl(store.keys.hash_of("ace")) > 5
 
 
 def test_records_are_read_back_by_feed(client, store):
-    store.publish([rec("t1", "ace"), rec("t2", "g"), rec("t3", "ace")], [])
+    store.publish("ace", [rec("t1", "ace"), rec("t3", "ace")], [])
+    store.publish("g", [rec("t2", "g")], [])
     assert set(store.feed_records("ace")) == {"ace:t1", "ace:t3"}
     assert set(store.feed_records("g")) == {"g:t2"}
     assert store.feed_records("l") == {}
+
+
+def test_each_feed_is_stored_under_a_key_of_its_own(client, store):
+    store.publish("ace", [rec("t1", "ace")], [])
+    store.publish("g", [rec("t2", "g")], [])
+    assert client.hkeys(store.keys.hash_of("ace")) == [b"ace:t1"]
+    assert client.hkeys(store.keys.hash_of("g")) == [b"g:t2"]
+    assert client.hlen(store.keys.hash_of("l")) == 0
+
+
+def test_feeds_share_one_sequence_of_revisions(client, store):
+    assert store.publish("ace", [rec("t1", "ace")], []) == 1
+    assert store.publish("g", [rec("t2", "g")], []) == 2
+    assert store.publish("ace", [], ["ace:t1"]) == 3
+
+
+def test_refreshing_one_feed_does_not_keep_another_alive(client, store):
+    store.publish("ace", [rec("t1", "ace")], [])
+    store.publish("g", [rec("t2", "g")], [])
+    client.expire(store.keys.hash_of("ace"), 5)
+    client.expire(store.keys.hash_of("g"), 5)
+    store.publish("ace", [], [])
+    assert client.ttl(store.keys.hash_of("ace")) > 5
+    assert client.ttl(store.keys.hash_of("g")) <= 5
+
+
+def test_a_feed_the_store_does_not_know_is_an_error(store):
+    with pytest.raises(KeyError, match="nowhere"):
+        store.publish("nowhere", [rec("t1", "nowhere")], [])
+    with pytest.raises(KeyError, match="nowhere"):
+        store.feed_records("nowhere")
 
 
 # ---- the worker -------------------------------------------------------------------------------

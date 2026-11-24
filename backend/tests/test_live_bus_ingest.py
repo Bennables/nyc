@@ -69,8 +69,11 @@ def by_group(reports):
 def test_each_group_has_its_own_keys_and_channel(prefix):
     a = LiveKeys.for_bus_group(prefix, "manhattan-local")
     b = LiveKeys.for_bus_group(prefix, "brooklyn-local")
-    assert len({a.trains, a.rev, a.channel, b.trains, b.rev, b.channel}) == 6
-    assert LiveKeys.for_prefix(prefix).trains not in {a.trains, b.trains}
+    assert len({*a.hashes.values(), a.rev, a.channel, *b.hashes.values(), b.rev, b.channel}) == 6
+    assert not set(LiveKeys.for_prefix(prefix).hashes.values()) & {
+        *a.hashes.values(),
+        *b.hashes.values(),
+    }
 
 
 def test_the_first_poll_publishes_each_bus_to_its_own_group(ingestor, stores):

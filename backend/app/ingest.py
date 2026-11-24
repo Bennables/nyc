@@ -28,26 +28,14 @@ from . import buses, repo, trains
 from .buses import BusNetwork
 from .cache import make_client
 from .db import make_pool
-from .live import LiveKeys, LiveStore
-from .realtime import parse_feed, parse_vehicle_positions
+from .live import BUS_FEED, LiveKeys, LiveStore
+from .realtime import SUBWAY_FEEDS, parse_feed, parse_vehicle_positions
 from .segments import Polyline
 from .settings import Settings
 
 log = logging.getLogger("app.ingest")
 
 BASE_URL = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/"
-# Feed name -> path under BASE_URL. These need no API key. The name is part of every train id.
-SUBWAY_FEEDS: Mapping[str, str] = {
-    "123456s": "nyct%2Fgtfs",
-    "ace": "nyct%2Fgtfs-ace",
-    "bdfm": "nyct%2Fgtfs-bdfm",
-    "g": "nyct%2Fgtfs-g",
-    "jz": "nyct%2Fgtfs-jz",
-    "nqrw": "nyct%2Fgtfs-nqrw",
-    "l": "nyct%2Fgtfs-l",
-    "si": "nyct%2Fgtfs-si",
-}
-
 # Live buses are one feed for the whole city, and it needs an API key.
 BUS_URL = "https://gtfsrt.prod.obanyc.com/vehiclePositions"
 
@@ -102,7 +90,7 @@ class Ingestor:
         changed, gone = trains.diff(previous, current)
         report.trains, report.changed, report.removed = len(current), len(changed), len(gone)
         report.changed_records, report.removed_ids = changed, gone
-        report.rev = self._store.publish(changed, gone)
+        report.rev = self._store.publish(feed, changed, gone)
         self._last_ok[feed] = self._clock()
         return report
 
@@ -114,7 +102,7 @@ class Ingestor:
             if stale:
                 report.removed = len(stale)
                 report.removed_ids = stale
-                report.rev = self._store.publish([], stale)
+                report.rev = self._store.publish(feed, [], stale)
         return report
 
     def cycle(self, pool: ThreadPoolExecutor | None = None) -> list[FeedReport]:
@@ -163,7 +151,7 @@ class BusIngestor:
         return len(self._stores)
 
     def _stored(self) -> dict[str, dict[str, trains.Record]]:
-        return {g: s.feed_records("bus") for g, s in self._stores.items()}
+        return {g: s.feed_records(BUS_FEED) for g, s in self._stores.items()}
 
     def apply(self, data: bytes) -> list[FeedReport]:
         """Process one fetched feed: compare each group with what is stored and publish."""
@@ -182,7 +170,7 @@ class BusIngestor:
             report = FeedReport(buses.group_slug(group), trains=len(current.get(group, {})))
             report.changed, report.removed = len(changed), len(gone)
             report.changed_records, report.removed_ids = changed, gone
-            report.rev = store.publish(changed, gone)
+            report.rev = store.publish(BUS_FEED, changed, gone)
             reports.append(report)
         self._last_ok = self._clock()
         return reports
@@ -194,10 +182,10 @@ class BusIngestor:
         for group, store in self._stores.items():
             report = FeedReport(buses.group_slug(group), error=error)
             if stale_for > self._stale_after_s:
-                stale = list(store.feed_records("bus"))
+                stale = list(store.feed_records(BUS_FEED))
                 if stale:
                     report.removed, report.removed_ids = len(stale), stale
-                    report.rev = store.publish([], stale)
+                    report.rev = store.publish(BUS_FEED, [], stale)
             reports.append(report)
         return reports
 

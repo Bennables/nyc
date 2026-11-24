@@ -22,7 +22,7 @@ def keys(base_settings, redis_available):
     keys = LiveKeys.for_prefix(f"nyc_test_{uuid.uuid4().hex[:8]}")
     yield keys
     sync = redis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)
-    if leftover := [*sync.keys(keys.trains), *sync.keys(keys.rev)]:
+    if leftover := [*sync.keys(f"{keys.rev.rsplit(':', 1)[0]}:*")]:
         sync.delete(*leftover)
     sync.close()
 
@@ -67,8 +67,8 @@ async def next_event(stream) -> tuple[str, dict]:
 
 
 def test_a_new_connection_starts_with_every_train_and_never_a_replay(base_settings, keys, store):
-    store.publish([rec("t1"), rec("t2")], [])
-    store.publish([], ["ace:t1"])  # history that must not be replayed
+    store.publish("ace", [rec("t1"), rec("t2")], [])
+    store.publish("ace", [], ["ace:t1"])  # history that must not be replayed
 
     async def scenario(hub):
         stream = hub.events()
@@ -92,13 +92,13 @@ def test_an_empty_map_is_a_valid_snapshot(base_settings, keys):
 
 
 def test_changes_after_the_snapshot_arrive_in_order(base_settings, keys, store):
-    store.publish([rec("t1")], [])
+    store.publish("ace", [rec("t1")], [])
 
     async def scenario(hub):
         stream = hub.events()
         await next_event(stream)
-        await asyncio.to_thread(store.publish, [rec("t2")], [])
-        await asyncio.to_thread(store.publish, [rec("t1", to="A03")], ["ace:t2"])
+        await asyncio.to_thread(store.publish, "ace", [rec("t2")], [])
+        await asyncio.to_thread(store.publish, "ace", [rec("t1", to="A03")], ["ace:t2"])
         e1, d1 = await next_event(stream)
         e2, d2 = await next_event(stream)
         assert (e1, d1["rev"], [t["id"] for t in d1["set"]]) == ("update", 2, ["ace:t2"])
@@ -115,7 +115,7 @@ def test_every_connection_gets_every_change_from_one_subscription(base_settings,
         for s in streams:
             await next_event(s)
         assert hub.watchers == 3
-        await asyncio.to_thread(store.publish, [rec("t1")], [])
+        await asyncio.to_thread(store.publish, "ace", [rec("t1")], [])
         for s in streams:
             _, data = await next_event(s)
             assert [t["id"] for t in data["set"]] == ["ace:t1"]
@@ -127,7 +127,7 @@ def test_every_connection_gets_every_change_from_one_subscription(base_settings,
 
 
 def test_a_missed_message_means_a_new_snapshot_not_a_wrong_map(base_settings, keys, store):
-    store.publish([rec("t1")], [])
+    store.publish("ace", [rec("t1")], [])
 
     async def scenario(hub):
         stream = hub.events()
@@ -135,10 +135,10 @@ def test_a_missed_message_means_a_new_snapshot_not_a_wrong_map(base_settings, ke
         (sub,) = hub._subs
         # Revision 2 never reaches this browser (it is detached while it goes by), and 3 does.
         hub._subs.discard(sub)
-        await asyncio.to_thread(store.publish, [rec("t2")], [])
+        await asyncio.to_thread(store.publish, "ace", [rec("t2")], [])
         await asyncio.sleep(0.2)
         hub._subs.add(sub)
-        await asyncio.to_thread(store.publish, [rec("t3")], [])
+        await asyncio.to_thread(store.publish, "ace", [rec("t3")], [])
         event, data = await next_event(stream)
         assert event == "snapshot" and data["rev"] == 3
         assert sorted(t["id"] for t in data["trains"]) == ["ace:t1", "ace:t2", "ace:t3"]
@@ -148,8 +148,8 @@ def test_a_missed_message_means_a_new_snapshot_not_a_wrong_map(base_settings, ke
 
 
 def test_a_message_older_than_the_snapshot_is_skipped(base_settings, keys, store):
-    store.publish([rec("t1")], [])
-    store.publish([rec("t2")], [])  # revision 2, already in the snapshot
+    store.publish("ace", [rec("t1")], [])
+    store.publish("ace", [rec("t2")], [])  # revision 2, already in the snapshot
 
     async def scenario(hub):
         stream = hub.events()
@@ -158,7 +158,7 @@ def test_a_message_older_than_the_snapshot_is_skipped(base_settings, keys, store
         sub.push((2, '{"rev":2,"set":[],"remove":[]}'))  # arrives before the snapshot is read
         event, data = await next_event(stream)
         assert (event, data["rev"]) == ("snapshot", 2)
-        await asyncio.to_thread(store.publish, [rec("t3")], [])
+        await asyncio.to_thread(store.publish, "ace", [rec("t3")], [])
         event, data = await next_event(stream)
         assert (event, data["rev"]) == ("update", 3)  # not a second snapshot
         await stream.aclose()
@@ -176,7 +176,7 @@ def test_a_browser_that_falls_far_behind_is_resynced_instead_of_buffered(
         for i in range(hub_module.MAX_QUEUED + 1):
             sub.push((i + 1, "{}"))
         assert sub.inbox.qsize() == 1  # the queue was emptied, leaving only the resync marker
-        await asyncio.to_thread(store.publish, [rec("t1")], [])
+        await asyncio.to_thread(store.publish, "ace", [rec("t1")], [])
         event, data = await next_event(stream)
         assert event == "snapshot" and [t["id"] for t in data["trains"]] == ["ace:t1"]
         await stream.aclose()
@@ -195,17 +195,32 @@ def test_an_idle_connection_is_kept_alive(base_settings, keys):
     run_hub(base_settings, keys, scenario)
 
 
+def test_the_snapshot_holds_the_trains_of_every_feed(base_settings, keys, store):
+    store.publish("ace", [rec("t1")], [])
+    store.publish("g", [rec("t2", feed="g", id="g:t2")], [])
+
+    async def scenario(hub):
+        stream = hub.events()
+        _, data = await next_event(stream)
+        await stream.aclose()
+        return data
+
+    data = run_hub(base_settings, keys, scenario)
+    assert data["rev"] == 2
+    assert sorted(t["id"] for t in data["trains"]) == ["ace:t1", "g:t2"]
+
+
 def test_trains_that_expire_with_the_worker_gone_are_cleared_from_the_browser(
     base_settings, keys, store
 ):
-    store.publish([rec("t1")], [])
+    store.publish("ace", [rec("t1")], [])
 
     async def scenario(hub):
         stream = hub.events(heartbeat_s=0.05)
         _, data = await next_event(stream)
         assert len(data["trains"]) == 1
         # What Redis does when the worker has stopped refreshing the hash: expire it, silently.
-        await hub._client.delete(keys.trains)
+        await hub._client.delete(*keys.hashes.values())
         event, data = await next_event(stream)
         assert event == "snapshot" and data["trains"] == []
         await stream.aclose()
@@ -245,8 +260,8 @@ def test_a_bus_group_stream_carries_only_that_groups_buses(base_settings, redis_
     manhattan = LiveKeys.for_bus_group(prefix, "manhattan-local")
     client = redis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)
     try:
-        LiveStore(client, brooklyn, 300).publish([rec("b1", id="bus:b1")], [])
-        LiveStore(client, manhattan, 300).publish([rec("m1", id="bus:m1")], [])
+        LiveStore(client, brooklyn, 300).publish("bus", [rec("b1", id="bus:b1")], [])
+        LiveStore(client, manhattan, 300).publish("bus", [rec("m1", id="bus:m1")], [])
 
         async def scenario(hub):
             stream = hub.events()

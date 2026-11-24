@@ -8,9 +8,23 @@ skipped here. This module only parses. Turning an observation into a position is
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from google.transit import gtfs_realtime_pb2 as pb
+
+# Subway feed name -> path under the MTA's feed address. These need no API key. The name is part of
+# every train id, and each feed's trains are stored under their own Redis key (see app/live.py).
+SUBWAY_FEEDS: Mapping[str, str] = {
+    "123456s": "nyct%2Fgtfs",
+    "ace": "nyct%2Fgtfs-ace",
+    "bdfm": "nyct%2Fgtfs-bdfm",
+    "g": "nyct%2Fgtfs-g",
+    "jz": "nyct%2Fgtfs-jz",
+    "nqrw": "nyct%2Fgtfs-nqrw",
+    "l": "nyct%2Fgtfs-l",
+    "si": "nyct%2Fgtfs-si",
+}
 
 STOPPED_AT = "STOPPED_AT"
 INCOMING_AT = "INCOMING_AT"

@@ -133,7 +133,7 @@ If Redis is down the API still works and just serves uncached.
 ## Live trains
 
 `uv run python -m app.ingest` polls the MTA's eight subway realtime feeds every 30 seconds (they need no key).
-It works out where each train is and keeps the current state in a Redis hash, `nyc:live:trains`.
+It works out where each train is and keeps the current state in one Redis hash per feed, `nyc:live:trains:{feed}`.
 Each change is also published on the channel `nyc:live:updates`, with a revision number so a reader can tell that it missed one.
 The API shares one subscription to that channel between every connected browser and streams the changes to them over `GET /api/live/trains`.
 The browser moves each train along its line between its two stations, using the times in the feed.

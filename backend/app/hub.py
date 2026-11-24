@@ -117,9 +117,10 @@ class LiveHub:
         """The revision and every stored train (each as its JSON text), read together."""
         async with self._client.pipeline(transaction=True) as pipe:
             pipe.get(self._keys.rev)
-            pipe.hgetall(self._keys.trains)
-            rev, trains = await pipe.execute()
-        return int(rev or 0), [v.decode() for v in trains.values()]
+            for hash_key in self._keys.hashes.values():
+                pipe.hgetall(hash_key)
+            rev, *per_feed = await pipe.execute()
+        return int(rev or 0), [v.decode() for trains in per_feed for v in trains.values()]
 
     async def events(
         self, *, heartbeat_s: float = HEARTBEAT_S, clock: Callable[[], float] = time.time
@@ -143,10 +144,11 @@ class LiveHub:
                     try:
                         message = await asyncio.wait_for(sub.inbox.get(), heartbeat_s)
                     except TimeoutError:
-                        if has_trains and not await self._client.exists(self._keys.trains):
-                            # The trains expired without a message: the ingest worker is gone.
-                            # Redis announces nothing when a key expires, so check on each idle
-                            # beat, and let the browser take an (empty) snapshot.
+                        hashes = self._keys.hashes.values()
+                        if has_trains and not await self._client.exists(*hashes):
+                            # Every feed's trains expired without a message: the ingest worker
+                            # is gone. Redis announces nothing when a key expires, so check on
+                            # each idle beat, and let the browser take an (empty) snapshot.
                             break
                         yield ": keepalive\n\n"
                         continue
