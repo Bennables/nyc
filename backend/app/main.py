@@ -16,7 +16,7 @@ from . import repo
 from .buses import group_slug
 from .cache import ResponseCache, make_client
 from .db import make_pool
-from .hub import LiveHub
+from .hub import LiveHub, LiveListener
 from .live import LiveKeys
 from .schemas import BusStopOut, RouteOut, StationOut, StopHit
 from .settings import Settings
@@ -68,18 +68,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client = make_client(cfg.redis_url)
         hub: LiveHub | None = None
         bus_hubs: dict[str, LiveHub] = {}
+        listener: LiveListener | None = None
+        # One connection serves every live stream: the trains and each group of buses.
+        live_redis = (
+            aredis.Redis.from_url(cfg.redis_url, socket_connect_timeout=2, health_check_interval=30)
+            if cfg.redis_url
+            else None
+        )
 
-        def new_hub(keys: LiveKeys) -> LiveHub:
-            assert cfg.redis_url
-            return LiveHub(
-                aredis.Redis.from_url(
-                    cfg.redis_url, socket_connect_timeout=2, health_check_interval=30
-                ),
-                keys,
-            )
-
-        if cfg.redis_url:
-            hub = new_hub(LiveKeys.for_prefix(cfg.cache_prefix))
+        if live_redis:
+            hub = LiveHub(live_redis, LiveKeys.for_prefix(cfg.cache_prefix))
         try:
             with pool.connection() as conn:
                 version = repo.dataset_version(conn)
@@ -93,24 +91,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.pool = pool
             app.state.cache = ResponseCache(client, cfg.cache_prefix, db_version)
             app.state.live = hub
-            if cfg.redis_url:
+            if live_redis and hub:
                 with pool.connection() as c:
                     names = repo.bus_group_names(c)
                 bus_hubs = {
-                    name: new_hub(LiveKeys.for_bus_group(cfg.cache_prefix, group_slug(name)))
+                    name: LiveHub(
+                        live_redis, LiveKeys.for_bus_group(cfg.cache_prefix, group_slug(name))
+                    )
                     for name in names
                 }
+                listener = LiveListener(live_redis, [hub, *bus_hubs.values()])
+                await listener.start()
             app.state.live_buses = bus_hubs
-            if hub:
-                await hub.start()
-            for bus_hub in bus_hubs.values():
-                await bus_hub.start()
             yield
         finally:
-            for bus_hub in bus_hubs.values():
-                await bus_hub.stop()
-            if hub:
-                await hub.stop()
+            if listener:
+                await listener.stop()
+            if live_redis:
+                await live_redis.aclose()
             pool.close()
             if client is not None:
                 client.close()

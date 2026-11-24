@@ -1,7 +1,9 @@
 """Pushes the live trains to browsers as server-sent events.
 
-One Redis subscription per API process feeds a `LiveHub`, which hands each message to every
-browser connected to that process. A thousand browsers on one process cost one Redis connection.
+One Redis subscription per API process, held by a `LiveListener`, carries the channel of every
+stream (the subway, and each group of buses). It hands each message to that stream's `LiveHub`,
+which passes it to every browser connected to that stream. A thousand browsers watching any
+number of streams cost one Redis connection.
 
 Every browser connection is a stream of events:
 
@@ -20,7 +22,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 
 import redis
 import redis.asyncio as aredis
@@ -66,52 +68,42 @@ class Subscription:
 
 
 class LiveHub:
+    """One stream (the subway, or one group of buses): the browsers watching it."""
+
     def __init__(self, client: aredis.Redis, keys: LiveKeys):
         self._client = client
         self._keys = keys
         self._subs: set[Subscription] = set()
-        self._task: asyncio.Task[None] | None = None
 
-    async def start(self) -> None:
-        self._task = asyncio.create_task(self._listen(), name="live-hub")
-
-    async def stop(self) -> None:
-        for sub in list(self._subs):
-            sub.close()
-        if self._task:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-        await self._client.aclose()
+    @property
+    def channel(self) -> str:
+        return self._keys.channel
 
     @property
     def watchers(self) -> int:
         return len(self._subs)
 
-    async def _listen(self) -> None:
-        """Relay the channel to every subscriber, for as long as the hub runs."""
-        first = True
-        while True:
-            try:
-                async with self._client.pubsub() as pubsub:
-                    await pubsub.subscribe(self._keys.channel)
-                    if not first:
-                        # Whatever was published while the connection was down is lost.
-                        for sub in self._subs:
-                            sub.resync()
-                    first = False
-                    async for item in pubsub.listen():
-                        if item["type"] != "message":
-                            continue
-                        raw = item["data"].decode()
-                        message = (json.loads(raw)["rev"], raw)
-                        for sub in list(self._subs):
-                            sub.push(message)
-            except (redis.RedisError, OSError) as e:
-                log.warning("Live updates lost their Redis connection (%s); retrying", e)
-                for sub in self._subs:
-                    sub.resync()
-                first = False
-                await asyncio.sleep(1)
+    def deliver(self, raw: str) -> None:
+        """Hand one message from the channel to every browser watching."""
+        try:
+            message = (int(json.loads(raw)["rev"]), raw)
+        except (ValueError, KeyError, TypeError):
+            # A message that cannot be read is one the browsers cannot apply, so they start again.
+            log.warning("Unreadable live message on %s; resyncing its browsers", self.channel)
+            self.resync()
+            return
+        for sub in list(self._subs):
+            sub.push(message)
+
+    def resync(self) -> None:
+        """Make every browser take a new snapshot, because a message may have been lost."""
+        for sub in list(self._subs):
+            sub.resync()
+
+    def close(self) -> None:
+        """End every open stream."""
+        for sub in list(self._subs):
+            sub.close()
 
     async def snapshot(self) -> tuple[int, list[str]]:
         """The revision and every stored train (each as its JSON text), read together."""
@@ -166,3 +158,53 @@ class LiveHub:
                     yield sse("update", f'{raw[:-1]},"now":{clock():.3f}}}')
         finally:
             self._subs.discard(sub)
+
+
+class LiveListener:
+    """The one Redis subscription of an API process, shared by every stream.
+
+    Each hub has a channel of its own, so the listener subscribes to all of them together and
+    routes each message to the hub whose channel it came on.
+    """
+
+    def __init__(self, client: aredis.Redis, hubs: Iterable[LiveHub]):
+        self._client = client
+        self._hubs = {hub.channel: hub for hub in hubs}
+        self._task: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        self._task = asyncio.create_task(self._listen(), name="live-listener")
+
+    async def stop(self) -> None:
+        """End every open stream and stop listening. The client is the caller's to close."""
+        for hub in self._hubs.values():
+            hub.close()
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+    def _resync_all(self) -> None:
+        for hub in self._hubs.values():
+            hub.resync()
+
+    async def _listen(self) -> None:
+        """Relay every channel to its hub, for as long as the listener runs."""
+        first = True
+        while True:
+            try:
+                async with self._client.pubsub() as pubsub:
+                    await pubsub.subscribe(*self._hubs)
+                    if not first:
+                        # Whatever was published while the connection was down is lost.
+                        self._resync_all()
+                    first = False
+                    async for item in pubsub.listen():
+                        if item["type"] != "message":
+                            continue
+                        if hub := self._hubs.get(item["channel"].decode()):
+                            hub.deliver(item["data"].decode())
+            except (redis.RedisError, OSError) as e:
+                log.warning("Live updates lost their Redis connection (%s); retrying", e)
+                self._resync_all()
+                first = False
+                await asyncio.sleep(1)

@@ -80,7 +80,7 @@ The live path runs beside this one and shares only Redis and the API process (se
                               |                      \
                               v                       \ read once when a browser connects
                  FastAPI app: LiveHub  <---------------+
-                 (one subscription per API process)
+                 (one subscription per API process, shared by the trains and every bus group)
                               |  server-sent events: GET /api/live/trains
                               v
                  React + MapLibre GL: moves each train along its track
@@ -104,7 +104,7 @@ The live path runs beside this one and shares only Redis and the API process (se
 | Train records      | `backend/app/trains.py`               | Turns an observation into a record the map can animate, and works out what changed since the last poll. Pure. |
 | Live store         | `backend/app/live.py`                 | One trains hash per feed, the revision counter and the channel, and the Lua script that updates a feed's hash, the counter and the channel at once. |
 | Ingest worker      | `backend/app/ingest.py`               | Polls the eight feeds and publishes the changes. A separate process: `python -m app.ingest`. |
-| Live hub           | `backend/app/hub.py`                  | Shares one Redis subscription between every browser connection of an API process, and builds the event streams. |
+| Live hub           | `backend/app/hub.py`                  | A `LiveHub` builds the event stream of one stream (the trains, or one bus group). A `LiveListener` holds the one Redis subscription of an API process, for every stream, and routes each message to its hub. |
 | Frontend           | `frontend/src/`                       | Map, search, filters, detail panels and the live trains. |
 
 ## 3. Data sources
@@ -800,7 +800,7 @@ With it the server stops in about 4 seconds, and logs a cancelled task for each 
 | Train records                      | Standing train, train whose stop has dropped out of the list, end of line, which station a moving train left (and when it cannot be known), minimum duration, unknown stops, what counts as a change |
 | Live store (real Redis)            | Store and announce with revisions, removals, ids that need escaping, no message when nothing changed, expiry kept alive, read by feed |
 | Ingest worker (fake MTA, real Redis) | First poll, repeat poll publishes nothing, a train leaving the feed, a train moving on, a failing feed keeps its trains for a while and then loses them, a feed coming back, not-a-feed bytes, unknown stops counted |
-| Live hub (real Redis)              | Snapshot first and no replay, ordered updates, one subscription for many connections, a missed message gives a new snapshot, an older message is skipped, a slow browser is resynced, keepalives, expired trains clear the browser, stopping ends open streams, 503 without Redis |
+| Live hub (real Redis)              | Snapshot first and no replay, ordered updates, one subscription for many connections and many streams, a message that cannot be read gives a new snapshot, a missed message gives a new snapshot, an older message is skipped, a slow browser is resynced, keepalives, expired trains clear the browser, stopping ends open streams, 503 without Redis |
 
 Integration tests load the real feeds into a throwaway schema with its own Redis prefix, then drop both.
 They never touch the real dataset, and tests skip with a clear reason if Postgres, Redis or the feeds are missing.
@@ -986,7 +986,8 @@ That is what lets a browser join the stream without missing or repeating a chang
 ### 14.4 API stream
 
 `GET /api/live/trains` is a server-sent event stream.
-`LiveHub` (`hub.py`) holds one Redis subscription for the whole API process and gives each connected browser its own bounded inbox.
+`LiveHub` (`hub.py`) is one stream, the trains or one bus group, and gives each connected browser its own bounded inbox.
+`LiveListener` holds one Redis subscription for the whole API process, to the channel of every stream, and passes each message to the hub whose channel it came on.
 A connection:
 
 1. Registers its inbox, so nothing published from now on is lost.

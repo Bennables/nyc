@@ -11,7 +11,7 @@ import redis
 import redis.asyncio as aredis
 
 from app import hub as hub_module
-from app.hub import LiveHub
+from app.hub import LiveHub, LiveListener
 from app.live import LiveKeys, LiveStore
 
 TIMEOUT_S = 3.0
@@ -38,23 +38,32 @@ def rec(i: str, **kw) -> dict:
     return {"id": f"ace:{i}", "feed": "ace", "route": "A", "from": "A01", "to": "A02"} | kw
 
 
-def run_hub(base_settings, keys, scenario):
-    """Run `scenario(hub)` with a started hub whose Redis subscription is ready."""
+def run_hubs(base_settings, keys_list, scenario):
+    """Run `scenario(*hubs)`, one hub for each of `keys_list`, with their one shared subscription
+    ready."""
 
     async def main():
         client = aredis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)
-        hub = LiveHub(client, keys)
-        await hub.start()
+        hubs = [LiveHub(client, keys) for keys in keys_list]
+        listener = LiveListener(client, hubs)
+        await listener.start()
         try:
-            for _ in range(100):  # wait for the subscription to exist
-                if (await client.pubsub_numsub(keys.channel))[0][1] >= 1:
-                    break
-                await asyncio.sleep(0.02)
-            return await asyncio.wait_for(scenario(hub), TIMEOUT_S * 4)
+            for hub in hubs:
+                for _ in range(100):  # wait for the subscription to exist
+                    if (await client.pubsub_numsub(hub.channel))[0][1] >= 1:
+                        break
+                    await asyncio.sleep(0.02)
+            return await asyncio.wait_for(scenario(*hubs), TIMEOUT_S * 4)
         finally:
-            await hub.stop()
+            await listener.stop()
+            await client.aclose()
 
     return asyncio.run(main())
+
+
+def run_hub(base_settings, keys, scenario):
+    """Run `scenario(hub)` with a started hub whose Redis subscription is ready."""
+    return run_hubs(base_settings, [keys], scenario)
 
 
 async def next_event(stream) -> tuple[str, dict]:
@@ -232,15 +241,68 @@ def test_stopping_the_hub_ends_every_open_stream(base_settings, keys):
     async def main():
         client = aredis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)
         hub = LiveHub(client, keys)
-        await hub.start()
+        listener = LiveListener(client, [hub])
+        await listener.start()
         stream = hub.events()
         await next_event(stream)
-        await hub.stop()
+        await listener.stop()
+        await client.aclose()
         with pytest.raises(StopAsyncIteration):
             while True:
                 await asyncio.wait_for(stream.__anext__(), TIMEOUT_S)
 
     asyncio.run(main())
+
+
+def test_streams_share_one_subscription_and_each_gets_only_its_own_messages(base_settings, keys):
+    prefix = keys.rev.removesuffix(":live:rev")
+    bus_keys = LiveKeys.for_bus_group(prefix, "brooklyn-local")
+    client = redis.Redis.from_url(base_settings.redis_url, socket_connect_timeout=1)
+    try:
+        LiveStore(client, keys, 300).publish("ace", [rec("t1")], [])
+        LiveStore(client, bus_keys, 300).publish("bus", [rec("b1", id="bus:b1")], [])
+
+        async def scenario(trains, buses):
+            train_stream, bus_stream = trains.events(), buses.events()
+            await next_event(train_stream)
+            await next_event(bus_stream)
+            # Both streams now wait on the one connection. Redis counts one connection that is
+            # subscribed to two channels.
+            subscribed = [c for c in await trains._client.client_list() if c["sub"] == "2"]
+            assert len(subscribed) == 1
+            await asyncio.to_thread(LiveStore(client, keys, 300).publish, "ace", [rec("t2")], [])
+            await asyncio.to_thread(
+                LiveStore(client, bus_keys, 300).publish, "bus", [rec("b2", id="bus:b2")], []
+            )
+            _, train_update = await next_event(train_stream)
+            _, bus_update = await next_event(bus_stream)
+            await train_stream.aclose()
+            await bus_stream.aclose()
+            return [r["id"] for r in train_update["set"]], [r["id"] for r in bus_update["set"]]
+
+        assert run_hubs(base_settings, [keys, bus_keys], scenario) == (["ace:t2"], ["bus:b2"])
+    finally:
+        client.delete(*client.keys(f"{prefix}:*"))
+        client.close()
+
+
+def test_a_message_that_cannot_be_read_means_a_new_snapshot_and_listening_goes_on(
+    base_settings, keys, store
+):
+    store.publish("ace", [rec("t1")], [])
+
+    async def scenario(hub):
+        stream = hub.events()
+        await next_event(stream)
+        await hub._client.publish(keys.channel, "this is not json")
+        event, _ = await next_event(stream)
+        assert event == "snapshot"
+        await asyncio.to_thread(store.publish, "ace", [rec("t2")], [])
+        event, data = await next_event(stream)
+        assert event == "update" and [r["id"] for r in data["set"]] == ["ace:t2"]
+        await stream.aclose()
+
+    run_hub(base_settings, keys, scenario)
 
 
 def test_the_endpoint_says_so_when_redis_is_not_configured(loaded_settings):
