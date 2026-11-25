@@ -26,7 +26,7 @@ from .settings import DEFAULT_BUS_DIRS, DEFAULT_GTFS_DIR, Settings
 log = logging.getLogger("uvicorn.error")
 
 _TABLES_IN_CLEAR_ORDER = (
-    "proximity_link, line, bus_stop_route, bus_stop, "
+    "proximity_link, line, bus_stop_route, bus_stop, route_pattern, "
     "subway_transfer, subway_station_route, subway_station, route"
 )
 
@@ -111,6 +111,15 @@ def store(conn: psycopg.Connection, ds: Dataset, links: list[Link], version: int
         counts["bus_stop_route"] = _copy(
             cur, "bus_stop_route", ("stop_id", "route_id"),
             ((s.id, r) for s in ds.bus_stops.values() for r in s.route_ids),
+        )  # fmt: skip
+        counts["route_pattern"] = _copy(
+            cur, "route_pattern", ("route_id", "direction", "pattern_no", "position", "station_id"),
+            (
+                (route, direction, number, position, station)
+                for (route, direction), patterns in ds.route_patterns.items()
+                for number, pattern in enumerate(patterns)
+                for position, station in enumerate(pattern)
+            ),
         )  # fmt: skip
         counts["line"] = _copy(
             cur, "line", ("route_id", "coords"),

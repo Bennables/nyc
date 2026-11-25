@@ -253,3 +253,16 @@ def bus_stop_detail(conn: psycopg.Connection, stop_id: str) -> BusStopOut | None
     ids = _ROUTE_IDS.format(mode="'bus'", id="%s")
     route_ids = conn.execute(f"SELECT {ids} AS route_ids", (stop_id,)).fetchone()["route_ids"]
     return BusStopOut(**row, route_ids=route_ids, nearby=_nearby(conn, "bus", stop_id))
+
+
+def route_patterns(conn: psycopg.Connection) -> dict[tuple[str, str], list[tuple[str, ...]]]:
+    """Each subway route's patterns by direction: the station ids that trips call at, in order."""
+    found: dict[tuple[str, str], dict[int, list[str]]] = {}
+    for r in conn.execute(
+        "SELECT route_id, direction, pattern_no, station_id FROM route_pattern "
+        "ORDER BY route_id, direction, pattern_no, position"
+    ):
+        found.setdefault((r["route_id"], r["direction"]), {}).setdefault(
+            r["pattern_no"], []
+        ).append(r["station_id"])
+    return {key: [tuple(p) for p in by_number.values()] for key, by_number in found.items()}

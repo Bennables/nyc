@@ -13,7 +13,7 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +21,7 @@ from typing import BinaryIO, Literal
 
 from .geometry import Coord, canonical_key, simplify
 from .names import pretty_stop_name
+from .patterns import DIRECTIONS
 
 log = logging.getLogger("uvicorn.error")
 
@@ -86,6 +87,8 @@ class Dataset:
     stations: dict[str, Station] = field(default_factory=dict)
     bus_stops: dict[str, BusStop] = field(default_factory=dict)
     lines: list[Line] = field(default_factory=list)
+    # (route id, "N" or "S") -> each distinct ordered list of station ids its trips call at.
+    route_patterns: dict[tuple[str, str], list[tuple[str, ...]]] = field(default_factory=dict)
 
 
 def _rows(path: Path):
@@ -105,27 +108,19 @@ def _has_quote(f: BinaryIO, chunk_size: int = 1 << 24) -> bool:
         f.seek(start)
 
 
-def _scan_stop_times(
-    path: Path,
-    trip_route: Mapping[str, str],
-    skip_routes: frozenset[str] = frozenset(),
-    place_of_stop: Mapping[str, str] | None = None,
-) -> dict[str, set[str]]:
-    """Which routes call at each place, from stop_times.txt.
+def _trips(
+    path: Path, trip_route: Mapping[str, str], skip_routes: frozenset[str] = frozenset()
+) -> Iterator[tuple[str, list[bytes]]]:
+    """Each trip of stop_times.txt as (its route, its stop ids in order), trips of `skip_routes`
+    left out. A stop id may still end with its line ending, if it is the last column of its line.
 
-    This is the slowest step of a load: the file has millions of rows, yet the answer is only a
-    few routes per stop. It is kept cheap by:
+    This is the slowest step of a load: the file has millions of rows. It is kept cheap by:
     - splitting lines on commas as bytes instead of using the csv module (about 4x faster). One
       check per file confirms there are no quoted fields; if there are, the csv module is used;
     - doing almost nothing per row: a trip's rows are contiguous, so its route is looked up once
-      per trip and its stops are gathered in a list and added to the route's set in one call;
-    - turning "route -> stops" into "place -> routes" afterwards, on distinct pairs only.
-
-    `place_of_stop` maps a platform stop to its parent station; omit it when stops are the places.
-    Trips of `skip_routes` are ignored.
+      per trip and its stops are gathered in a list that is handed over in one piece.
     """
     routes_by_trip = {t.encode(): r for t, r in trip_route.items()}
-    route_stops: dict[str, set[bytes]] = defaultdict(set)
 
     with path.open("rb") as f:
         header = next(csv.reader([f.readline().decode("utf-8-sig")]))
@@ -149,7 +144,7 @@ def _scan_stop_times(
                 if not trip.strip():  # blank line
                     continue
                 if stops:
-                    route_stops[route].update(stops)
+                    yield route, stops
                     stops = []
                 last_trip = trip
                 try:
@@ -162,7 +157,26 @@ def _scan_stop_times(
             if not skipped:
                 stops.append(fields[stop_col])
         if stops:
-            route_stops[route].update(stops)
+            yield route, stops
+
+
+def _scan_stop_times(
+    path: Path,
+    trip_route: Mapping[str, str],
+    skip_routes: frozenset[str] = frozenset(),
+    place_of_stop: Mapping[str, str] | None = None,
+) -> dict[str, set[str]]:
+    """Which routes call at each place, from stop_times.txt.
+
+    The answer is only a few routes per stop, so each route's stops are gathered in a set, and
+    "route -> stops" is turned into "place -> routes" afterwards, on distinct pairs only.
+
+    `place_of_stop` maps a platform stop to its parent station; omit it when stops are the places.
+    Trips of `skip_routes` are ignored.
+    """
+    route_stops: dict[str, set[bytes]] = defaultdict(set)
+    for route, stops in _trips(path, trip_route, skip_routes):
+        route_stops[route].update(stops)
 
     by_place: dict[str, set[str]] = defaultdict(set)
     for route, stop_ids in route_stops.items():
@@ -170,6 +184,30 @@ def _scan_stop_times(
             stop = raw.decode().strip("\r\n")  # the last column of a line keeps its line ending
             by_place[place_of_stop[stop] if place_of_stop is not None else stop].add(route)
     return by_place
+
+
+def _scan_patterns(
+    path: Path, trip_route: Mapping[str, str], parent_station: Mapping[str, str]
+) -> dict[tuple[str, str], list[tuple[str, ...]]]:
+    """The distinct ordered lists of stations that trips call at, by (route, direction).
+
+    The direction is the N or S at the end of a trip's platform ids. A pattern is kept once, in
+    the order it is first met. Only a trip not yet seen is turned into station ids.
+    """
+    seen: set[tuple[str, tuple[bytes, ...]]] = set()
+    found: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    for route, stops in _trips(path, trip_route):
+        key = (route, tuple(stops))
+        if key in seen:
+            continue
+        seen.add(key)
+        platforms = [raw.decode().strip("\r\n") for raw in stops]
+        direction = platforms[0][-1:]
+        if direction in DIRECTIONS:
+            found.setdefault((route, direction), []).append(
+                tuple(parent_station[p] for p in platforms)
+            )
+    return found
 
 
 def _shape_routes(
@@ -264,6 +302,7 @@ def _load_subway(gtfs_dir: Path, ds: Dataset) -> None:
             transfers=tuple(sorted(transfers[s["stop_id"]], key=lambda t: t.to_station_id)),
         )
     ds.lines.extend(_load_lines(gtfs_dir, shape_routes))
+    ds.route_patterns = _scan_patterns(gtfs_dir / "stop_times.txt", trip_route, platform_parent)
 
 
 # ------------------------------------------------------------------------------------------ bus
