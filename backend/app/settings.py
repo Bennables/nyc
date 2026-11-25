@@ -40,6 +40,20 @@ class Settings(BaseSettings):
     # worker polls the subway only.
     bustime_api_key: str | None = None
 
+    # Accounts (see app/auth.py). Signing in is off until the Google client is set.
+    session_secret: str | None = None
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    # Where the browser reaches the app, for the sign-in redirect and the page to return to.
+    public_url: str = "http://localhost:5173"
+    # Commute messages (see app/notify.py). Without these the messages are only logged.
+    twilio_account_sid: str | None = None
+    twilio_auth_token: str | None = None
+    twilio_from_number: str | None = None
+    # The watcher (python -m app.watch) starts looking at a commute this long before it leaves.
+    watch_lead_s: int = 3600
+    watch_interval_s: int = 30
+
     @field_validator("db_schema")
     @classmethod
     def _safe_schema(cls, v: str | None) -> str | None:

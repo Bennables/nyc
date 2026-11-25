@@ -6,6 +6,7 @@ dependencies = [
     "fastapi>=0.163.1",
     "gtfs-realtime-bindings>=3.0.0",
     "httpx>=0.28.1",
+    "itsdangerous>=2.2.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic-settings>=2.16.3",
     "redis>=8.1.0",

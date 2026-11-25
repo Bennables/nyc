@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import date, datetime, tzinfo
+from datetime import time as clock_time
 from typing import Literal
 
 from .realtime import StopPrediction, TripPrediction
@@ -59,6 +61,11 @@ class Verdict:
     legs: tuple[LegResult, ...]
     gap_leg: int | None  # index in spec.legs of the first ride that waited more than gap_s
     unknown_leg: int | None  # index in spec.legs of the first ride with no usable train
+
+
+def local_epoch(day: date, hhmm: str, tz: tzinfo) -> int:
+    """When `hhmm` is on the wall clock of `day` in `tz`, in epoch seconds."""
+    return int(datetime.combine(day, clock_time.fromisoformat(hhmm), tzinfo=tz).timestamp())
 
 
 def _time_at(stop: StopPrediction, *, first: Literal["departure", "arrival"]) -> int | None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -11,13 +12,16 @@ import redis.asyncio as aredis
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse
+from starlette.middleware.sessions import SessionMiddleware
 
-from . import repo
+from . import accounts, auth, commutes_api, repo
 from .buses import group_slug
 from .cache import ResponseCache, make_client
 from .db import make_pool
 from .hub import LiveHub, LiveListener
 from .live import LiveKeys
+from .notify import Notifier, make_notifier
+from .predictions import PredictionStore
 from .schemas import BusStopOut, RouteOut, StationOut, StopHit
 from .settings import Settings
 
@@ -60,10 +64,16 @@ def _parse_cells(text: str) -> list[tuple[int, int]]:
     return list(cells)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, notifier: Notifier | None = None) -> FastAPI:
+    cfg = settings or Settings()
+    secret = cfg.session_secret
+    if not secret:
+        # Sign-in still works, but every restart signs everyone out: set SESSION_SECRET.
+        secret = secrets.token_urlsafe(32)
+        log.warning("SESSION_SECRET is not set, so sessions end when the API restarts")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        cfg = settings or Settings()
         pool = make_pool(cfg)
         client = make_client(cfg.redis_url)
         hub: LiveHub | None = None
@@ -89,6 +99,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return repo.dataset_version(c) or 0
 
             app.state.pool = pool
+            app.state.settings = cfg
+            app.state.secret = secret
+            app.state.notifier = notifier or make_notifier(cfg)
+            app.state.predictions = (
+                PredictionStore(client, cfg.cache_prefix, cfg.live_ttl_s)
+                if client is not None
+                else None
+            )
             app.state.cache = ResponseCache(client, cfg.cache_prefix, db_version)
             app.state.live = hub
             if live_redis and hub:
@@ -123,6 +141,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="NYC Transit API", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=secret,
+        session_cookie="session",
+        same_site="lax",
+        https_only=cfg.public_url.startswith("https://"),
+        max_age=14 * 24 * 3600,
+    )
+    app.add_middleware(auth.RequireJson)
+    app.include_router(accounts.router)
+    app.include_router(commutes_api.router)
 
     def cached(request: Request, name: str, build: Callable[[Any], Any], media: str) -> Response:
         """Serve `build(conn)` as JSON, through the Redis cache."""

@@ -9,6 +9,7 @@ to_station_id, direction} and a walk is {kind, walk_s}. Reading one back adds it
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 from typing import Any
 
 import psycopg
@@ -58,6 +59,66 @@ def clear_phone(conn: psycopg.Connection, user_id: int) -> None:
         (user_id,),
     )
     conn.execute("DELETE FROM phone_verification WHERE user_id = %s", (user_id,))
+
+
+def issue_phone_code(
+    conn: psycopg.Connection,
+    user_id: int,
+    phone: str,
+    code_hash: str,
+    *,
+    max_sends: int = 3,
+    window_s: int = 3600,
+    ttl_s: int = 600,
+) -> bool:
+    """Keep `code_hash` as the code to prove `phone`, replacing any earlier one. False, and
+    nothing changed, when the user has already asked for `max_sends` codes within `window_s`."""
+    row = conn.execute(
+        "SELECT sends, window_started_at > now() - make_interval(secs => %s) AS in_window "
+        "FROM phone_verification WHERE user_id = %s FOR UPDATE",
+        (window_s, user_id),
+    ).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO phone_verification (user_id, phone, code_hash, expires_at, sends) "
+            "VALUES (%s, %s, %s, now() + make_interval(secs => %s), 1)",
+            (user_id, phone, code_hash, ttl_s),
+        )
+        return True
+    if row["in_window"] and row["sends"] >= max_sends:
+        return False
+    conn.execute(
+        "UPDATE phone_verification SET phone = %s, code_hash = %s, attempts = 0, "
+        "expires_at = now() + make_interval(secs => %s), "
+        "sends = CASE WHEN %s THEN sends + 1 ELSE 1 END, "
+        "window_started_at = CASE WHEN %s THEN window_started_at ELSE now() END "
+        "WHERE user_id = %s",
+        (phone, code_hash, ttl_s, row["in_window"], row["in_window"], user_id),
+    )
+    return True
+
+
+def verify_phone_code(
+    conn: psycopg.Connection, user_id: int, code_hash: str, *, max_attempts: int = 5
+) -> str | None:
+    """Check a code. When it is right, the user's phone becomes the one it was sent to, verified
+    and opted in, the code is used up, and that phone is returned. Otherwise None, and a wrong
+    guess is counted: after `max_attempts` of them even the right code no longer works."""
+    row = conn.execute(
+        "SELECT phone, code_hash, attempts, expires_at > now() AS live "
+        "FROM phone_verification WHERE user_id = %s FOR UPDATE",
+        (user_id,),
+    ).fetchone()
+    if row is None or not row["live"] or row["attempts"] >= max_attempts:
+        return None
+    if not hmac.compare_digest(row["code_hash"], code_hash):
+        conn.execute(
+            "UPDATE phone_verification SET attempts = attempts + 1 WHERE user_id = %s", (user_id,)
+        )
+        return None
+    set_verified_phone(conn, user_id, row["phone"])
+    conn.execute("DELETE FROM phone_verification WHERE user_id = %s", (user_id,))
+    return row["phone"]
 
 
 def delete_user(conn: psycopg.Connection, user_id: int) -> None:

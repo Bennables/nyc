@@ -255,12 +255,17 @@ def bus_stop_detail(conn: psycopg.Connection, stop_id: str) -> BusStopOut | None
     return BusStopOut(**row, route_ids=route_ids, nearby=_nearby(conn, "bus", stop_id))
 
 
-def route_patterns(conn: psycopg.Connection) -> dict[tuple[str, str], list[tuple[str, ...]]]:
-    """Each subway route's patterns by direction: the station ids that trips call at, in order."""
+def route_patterns(
+    conn: psycopg.Connection, route_id: str | None = None
+) -> dict[tuple[str, str], list[tuple[str, ...]]]:
+    """Each subway route's patterns by direction: the station ids that trips call at, in order.
+    Only `route_id`'s when it is given."""
     found: dict[tuple[str, str], dict[int, list[str]]] = {}
     for r in conn.execute(
         "SELECT route_id, direction, pattern_no, station_id FROM route_pattern "
-        "ORDER BY route_id, direction, pattern_no, position"
+        "WHERE %s::text IS NULL OR route_id = %s "
+        "ORDER BY route_id, direction, pattern_no, position",
+        (route_id, route_id),
     ):
         found.setdefault((r["route_id"], r["direction"]), {}).setdefault(
             r["pattern_no"], []

@@ -18,7 +18,6 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
-from datetime import time as clock_time
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
@@ -72,12 +71,6 @@ class Watcher:
         self._tz = tz
         self._lead_s = lead_s
 
-    def _epoch(self, day: date, hhmm: str) -> int:
-        """When `hhmm` is on the wall clock of `day` in the commuter's time zone."""
-        return int(
-            datetime.combine(day, clock_time.fromisoformat(hhmm), tzinfo=self._tz).timestamp()
-        )
-
     def run_once(self) -> list[Outcome]:
         now = self._clock()
         today = datetime.fromtimestamp(now, self._tz).date()
@@ -87,7 +80,7 @@ class Watcher:
         for commute in everything:
             if today.isoweekday() not in commute["days"]:
                 continue
-            leave_at = self._epoch(today, commute["leave_time"])
+            leave_at = commutes.local_epoch(today, commute["leave_time"], self._tz)
             if leave_at - self._lead_s <= now <= leave_at:
                 due.append((commute, leave_at))
         if not due:
@@ -106,15 +99,7 @@ class Watcher:
     def _look(
         self, commute: dict[str, Any], leave_at: int, today: date, trips: list[TripPrediction]
     ) -> Outcome:
-        spec = commutes.CommuteSpec(
-            legs=tuple(_leg(leg) for leg in commute["legs"]),
-            leave_at=leave_at,
-            arrive_by=self._epoch(today, commute["arrive_by"]),
-            start_walk_s=commute["start_walk_s"],
-            end_walk_s=commute["end_walk_s"],
-            margin_s=commute["margin_s"],
-            gap_s=commute["gap_s"],
-        )
+        spec = commute_spec(commute, leave_at, today, self._tz)
         verdict = commutes.evaluate(spec, trips)
         commute_id = commute["id"]
         reached = notify.Decision(None, None)
@@ -157,6 +142,21 @@ class Watcher:
             log.warning("Could not message about commute %s: %s", commute_id, _why(failed))
             return Outcome(commute_id, verdict.status, reached.kind, False, _why(failed))
         return Outcome(commute_id, verdict.status, reached.kind, True, None)
+
+
+def commute_spec(
+    commute: dict[str, Any], leave_at: int, day: date, tz: tzinfo
+) -> commutes.CommuteSpec:
+    """A stored commute as the verdict takes it, for the leave time `leave_at` on local `day`."""
+    return commutes.CommuteSpec(
+        legs=tuple(_leg(leg) for leg in commute["legs"]),
+        leave_at=leave_at,
+        arrive_by=commutes.local_epoch(day, commute["arrive_by"], tz),
+        start_walk_s=commute["start_walk_s"],
+        end_walk_s=commute["end_walk_s"],
+        margin_s=commute["margin_s"],
+        gap_s=commute["gap_s"],
+    )
 
 
 def _leg(leg: dict[str, Any]) -> commutes.Leg:
