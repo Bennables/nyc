@@ -15,6 +15,7 @@ from typing import Literal, Protocol
 import httpx
 
 from .commutes import Verdict
+from .settings import Settings
 
 log = logging.getLogger("app.notify")
 
@@ -157,3 +158,12 @@ class TwilioNotifier:
             raise NotifyError(f"could not reach Twilio ({type(e).__name__})") from None
         if not response.is_success:
             raise NotifyError(f"Twilio answered {response.status_code}")
+
+
+def make_notifier(settings: Settings) -> Notifier:
+    """Twilio when its three settings are all given, else a notifier that only logs."""
+    if settings.twilio_account_sid and settings.twilio_auth_token and settings.twilio_from_number:
+        return TwilioNotifier(
+            settings.twilio_account_sid, settings.twilio_auth_token, settings.twilio_from_number
+        )
+    return LogNotifier()
