@@ -1046,7 +1046,216 @@ Against the real MTA feeds and a real browser on 2026-11-18, through the Vite pr
 - **Interaction with a train.** Hovering or clicking a train does nothing. The feed has no destination name to show.
 - **More than one worker.** See section 13.
 
-## 15. Repository layout
+## 15. Commutes (proposal, being built)
+
+A signed-in user saves a commute: the same chain of rides and walks they take on chosen days.
+The app watches the live trains before the usual leave time and sends an SMS when the commute is at risk.
+Everything below is the contract the code and its tests are written to.
+Times are epoch seconds (UTC) inside the code, and local New York time (`America/New_York`, DST aware) at the edges: what the user types, and what a message says.
+
+### 15.1 What a commute is
+
+- Legs, in order: a ride (a route, from a station, to a station, in a direction) or a walk (a number of seconds).
+- A schedule: the days of the week (ISO, 1 is Monday), the usual leave time (when the user leaves their door), and the arrive-by time, both on the same day, with arrive-by later than leave.
+- `start_walk_s`: the walk from the door to the first station. `end_walk_s`: the walk from the last station to the destination.
+- `margin_s` (default 600): the user wants to arrive at least this long before arrive-by.
+- `gap_s` (default 600): the longest the user accepts to wait for a train.
+- The user picks only the rides: a route, a "from" station and a "to" station.
+  The direction is worked out from the picks (15.3), and the walks between rides are filled in (15.7).
+- Subway only. Buses are not part of a commute yet.
+
+### 15.2 When a commute is a problem
+
+A commute is replayed against the predicted trains, as if the user left at the usual leave time.
+`evaluate` (15.5) gives one of four statuses:
+
+- `unknown`: some ride has no usable train in the predictions. Nothing can be said.
+- `late`: the user would arrive with less than `margin_s` to spare, that is `arrive_by - arrival < margin_s`.
+- `gap`: the arrival is fine, but the wait for some train is longer than `gap_s`.
+- `ok`: neither.
+
+`late` wins over `gap` when both hold, and the gap leg is still reported.
+`late` and `gap` are the problems.
+
+### 15.3 Stop patterns and direction
+
+The loader stores, for each subway route and direction, every distinct ordered list of stations a trip calls at (a pattern).
+The direction is the `N` or `S` at the end of the platform ids in the trip's `stop_times`.
+Station ids are the parent stations, so a pattern is a sequence of station ids.
+
+- Table `route_pattern(route_id, direction, pattern_no, position, station_id)`, primary key `(route_id, direction, pattern_no, position)`.
+- `gtfs.py` collects `Dataset.route_patterns: dict[tuple[str, str], list[tuple[str, ...]]]`, keyed by `(route_id, direction)`, each pattern once, in the order first met.
+- `repo.route_patterns(conn)` returns the same shape.
+- `patterns.infer_direction(patterns, route_id, from_station, to_station) -> str | None`.
+  It returns `"N"` or `"S"` when, in exactly one direction, some pattern of the route has `from_station` before `to_station`.
+  It returns `None` when no direction fits, when both fit, or when the two stations are the same.
+
+### 15.4 Predictions
+
+The ingest worker keeps the predicted stop times of every trip, including trips that have not left their first station.
+
+- `realtime.py` gains `StopPrediction(stop_id, arrival, departure)` and `TripPrediction(trip_id, route_id, stops)`, both frozen dataclasses, `stops` a tuple in feed order.
+- `realtime.parse_trip_predictions(data: bytes) -> list[TripPrediction]` reads every trip update of a feed.
+  It skips a trip update with no stop time updates.
+  Arrival and departure are `None` when the feed has none or has a zero time.
+  It raises `ValueError` if `data` is not a feed.
+- `predictions.PredictionStore(client, prefix, ttl_s)` keeps one Redis hash per feed, `{prefix}:live:predictions:{feed}`, from trip id to `{"route": ..., "stops": [[stop_id, arrival, departure], ...]}` as JSON.
+  - `replace(feed, predictions)` swaps the whole hash for the new one in one transaction (so a trip that left the feed is gone) and sets the expiry.
+    Replacing with an empty list leaves no hash.
+  - `read(feed)` and `read_all(feeds=SUBWAY_FEEDS)` return `list[TripPrediction]`.
+- `Ingestor` takes an optional `predictions: PredictionStore | None = None`.
+  When given, each successfully parsed feed also replaces that feed's predictions.
+  A feed that fails to parse leaves its stored predictions alone.
+  Nothing about the train records or the published stream changes.
+
+### 15.5 The verdict
+
+`commutes.py` is pure: no clock, no Redis, no database.
+
+```python
+Leg(kind: "ride" | "walk", route_id=None, from_station=None, to_station=None, direction=None, walk_s=0)
+CommuteSpec(legs, leave_at, arrive_by, start_walk_s=0, end_walk_s=0, margin_s=600, gap_s=600)
+LegResult(leg, start, board, end, wait_s, trip_id)
+Verdict(status, arrival, slack_s, legs, gap_leg, unknown_leg)
+evaluate(spec, trips: Sequence[TripPrediction]) -> Verdict
+suggest_leave_by(spec, trips, *, step_s=60, max_back_s=3600) -> int | None
+```
+
+`evaluate` replays the legs from `t = leave_at + start_walk_s`:
+
+- A walk leg: `start = t`, `end = t + walk_s`, `board = None`, `wait_s = 0`, `trip_id = None`.
+- A ride leg is served by a trip with `route_id` equal to the leg's, whose stops include the platform `from_station + direction` and, after it, the platform `to_station + direction`.
+  Its boarding time is the departure at the first platform, or its arrival if it has no departure.
+  Its end time is the arrival at the second platform, or its departure if it has no arrival.
+  A stop with neither time is not usable.
+  Of the trips with a boarding time at or after `t`, the one with the earliest boarding time is taken, then the earliest end time.
+  `start = t`, `board` = the boarding time, `wait_s = board - t`, `end` = the end time, `trip_id` = its trip.
+- Each leg's `end` is the next leg's start.
+- With no usable trip for a ride, the replay stops: `status = "unknown"`, `unknown_leg` is that leg's index in `spec.legs`, `arrival` and `slack_s` are `None`, and `legs` holds the results so far.
+- Otherwise `arrival = last end + end_walk_s`, `slack_s = arrive_by - arrival`.
+  The status follows 15.2, and `gap_leg` is the index of the first ride leg whose `wait_s` is greater than `gap_s` (a wait equal to `gap_s` is fine), else `None`.
+  `gap_leg` is set whatever the status.
+
+`suggest_leave_by` tries `leave_at`, `leave_at - step_s`, and so on down to `leave_at - max_back_s`, and returns the first leave time whose verdict is neither `late` nor `unknown`, or `None`.
+
+### 15.6 Deciding whether to send
+
+`notify.decide(previous, verdict) -> Decision` is pure.
+`previous` is the `NotifyState` for this commute on this local date, or `None`.
+
+```python
+NotifyState(status, sent_problem, sent_count, last_sent_slack_s)
+Decision(kind: "problem" | "worse" | "recovered" | None, state)
+MAX_PROBLEM_MESSAGES = 3      # problem + worse messages per commute per local date
+WORSE_BY_S = 300
+```
+
+- `unknown`: no message, and the state is returned as it was (`None` stays `None`).
+- `ok`: if a problem message went out and has not been followed by a recovery (`sent_problem`), the kind is `recovered` and `sent_problem` becomes `False`.
+  Otherwise no message.
+  The status is stored as `ok` either way.
+- `late` or `gap`:
+  - With no problem message outstanding, the kind is `problem`, unless `sent_count` has reached `MAX_PROBLEM_MESSAGES`, in which case there is no message.
+  - With one outstanding, the kind is `worse` when the status went from `gap` to `late`, or when the slack is at least `WORSE_BY_S` below `last_sent_slack_s`.
+    The count cap applies to it too.
+    Otherwise no message.
+  - A message sets `sent_problem = True`, adds one to `sent_count` and sets `last_sent_slack_s` to the verdict's slack.
+    With no message those two fields stay as they were.
+  - The status is stored as the verdict's status either way.
+- A new local date starts from `None`.
+
+`notify.format_message(name, verdict, kind, leave_by, tz) -> str`:
+
+- Plain ASCII (so it is one SMS segment) and at most 160 characters.
+  Characters outside ASCII in the commute name are dropped, and a long name is cut to fit.
+- Times read like `8:50 AM`, in `tz`.
+- `problem` or `worse` with status `late`: names the commute, says when the user would arrive, says how much time would be left before arrive-by in minutes (or "N min late" when `slack_s` is negative), and, when `leave_by` is given, says to leave by that time.
+- With status `gap`: names the commute and says the wait for a train, in minutes, at the leg that has the gap.
+- `recovered`: names the commute and says it is back to normal.
+
+`Notifier` is a protocol with `send(to: str, body: str) -> None`.
+`TwilioNotifier(account_sid, auth_token, from_number, *, client=None)` posts a form to `https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json` with `To`, `From` and `Body`, using HTTP basic auth.
+It raises `NotifyError` for any non-2xx answer or network error, and the error text never contains the auth token.
+`LogNotifier` only logs, and is used when Twilio is not configured.
+
+### 15.7 Storing commutes
+
+Migration `0003_commutes.sql` adds:
+
+- `app_user(id, google_sub unique, email, phone, phone_verified_at, sms_opt_in, created_at)`.
+- `commute(id, user_id -> app_user on delete cascade, name, days, leave_time, arrive_by, start_walk_s, end_walk_s, margin_s, gap_s, active, created_at)`.
+- `commute_leg(commute_id -> commute on delete cascade, position, kind, route_id, from_station_id, to_station_id, direction, walk_s)`, primary key `(commute_id, position)`.
+- `phone_verification(user_id -> app_user on delete cascade primary key, phone, code_hash, expires_at, attempts, sends, window_started_at)`.
+- `notify_state(commute_id -> commute on delete cascade, service_date, status, sent_problem, sent_count, last_sent_slack_s)`, primary key `(commute_id, service_date)`.
+- `notification_log(id, commute_id -> commute on delete cascade, service_date, kind, body, error, created_at)`.
+
+`commute_repo.py` is the only code that touches them.
+Tests and the API use these functions, all taking a connection first:
+
+- `upsert_user(conn, google_sub, email) -> dict` with `id`, `email`, `phone`, `phone_verified`, `sms_opt_in`.
+- `set_verified_phone(conn, user_id, phone)`: sets the phone as verified and opted in.
+- `delete_user(conn, user_id)`.
+- `create_commute(conn, user_id, commute: dict) -> int`.
+  `commute` has `name`, `days`, `leave_time` and `arrive_by` as `"HH:MM"`, the walks, `margin_s`, `gap_s`, `active`, and `legs`: dicts with `kind`, and for a ride `route_id`, `from_station_id`, `to_station_id`, `direction`, and for a walk `walk_s`.
+- `get_commute(conn, user_id, commute_id) -> dict | None`, `list_commutes(conn, user_id)`, `update_commute(conn, user_id, commute_id, commute) -> bool` (replaces the legs), `delete_commute(conn, user_id, commute_id) -> bool`.
+  They return the shape `create_commute` took, plus `id`, and always only the user's own.
+- `notifications_for(conn, commute_id) -> list[dict]` with `kind`, `body`, `error`, oldest first.
+
+### 15.8 The API
+
+Auth is Google OAuth with a signed session cookie (Starlette `SessionMiddleware`, `SameSite=Lax`, secret `SESSION_SECRET`).
+The code that turns a Google callback into an identity is `auth.exchange_code(request) -> Identity(sub, email)`, so tests replace it.
+Every mutating request must be `application/json`, otherwise 415.
+A request needing a user without a session gets 401.
+
+- `GET /api/auth/google/login`: redirects to Google; 503 when the client id is not configured.
+- `GET /api/auth/google/callback`: signs the user in (creating them on the first visit) and redirects to `/`.
+- `POST /api/auth/logout`: 204.
+- `GET /api/me`: `{id, email, phone_masked, phone_verified, sms_opt_in}`. The phone is masked to its last two digits.
+- `DELETE /api/me`: deletes the user and all their data, ends the session, 204.
+- `POST /api/me/phone` with `{phone}`: the phone must be E.164 (`+` and 8 to 15 digits), else 422.
+  It sends a six digit code by SMS and answers 202.
+  A user may ask for at most 3 codes in an hour, then 429.
+- `POST /api/me/phone/verify` with `{code, consent}`: needs `consent` to be `true` (else 422).
+  A right code, within 10 minutes, verifies the phone and opts the user in; a wrong one is 400, and after 5 wrong tries the code is void.
+- `DELETE /api/me/phone`: removes the phone and the opt-in, 204.
+- `GET /api/commutes`, `POST /api/commutes`, `GET`, `PUT` and `DELETE /api/commutes/{id}`.
+  `POST` and `PUT` take the schedule and `rides`: a list of `{route_id, from_station_id, to_station_id, transfer_walk_s?}` (at least one).
+  The answer holds `legs`, with the direction and the walks filled in.
+  A commute that is not the user's is 404.
+  Errors are 422 with a message: an unknown route or station, a station the route does not call at, an ambiguous or impossible direction, two rides with no known walk between them, `arrive_by` not after `leave_time`, no days, or a day not in 1 to 7.
+- `GET /api/commutes/{id}/status`: the verdict for the next leave time, from the stored predictions: `{status, arrival, slack_s, leave_by, legs}`, times in epoch seconds.
+
+Walks between two rides: the same station is 120 seconds (`SAME_STATION_TRANSFER_S`).
+Different stations use the `subway_transfer` minimum time, else the `proximity_link` walk time, else the commute is refused.
+`transfer_walk_s` replaces the computed value.
+
+`create_app(settings, *, notifier=None)` takes the notifier; with none, it builds a `TwilioNotifier` from the settings, or a `LogNotifier` when they are not set.
+
+### 15.9 The watcher
+
+`uv run python -m app.watch` runs `Watcher.run_once()` every `WATCH_INTERVAL_S` (30).
+
+```python
+Watcher(pool, predictions, notifier, *, clock=time.time, tz=NEW_YORK, lead_s=3600)
+Watcher.run_once() -> list[Outcome]
+Outcome(commute_id, status, kind, sent, error)
+```
+
+For each active commute whose weekday (local) is in `days`, with `leave_at` the local leave time today:
+
+- It is looked at only when `leave_at - lead_s <= now <= leave_at`.
+- The spec is built from the stored legs with that day's `leave_at` and `arrive_by`, and replayed against `predictions.read_all()`.
+- `decide` is called with the stored state for `(commute, today)`.
+- When it says to send, and the user has a verified phone and has opted in, the message is formatted (with `suggest_leave_by` for a late commute) and sent.
+  - A sent message is logged, and the new state is saved.
+  - If sending fails (`NotifyError`), the failure is logged with its error, the state is not saved (the next run tries again), and the other commutes carry on.
+  - Without a verified, opted-in phone nothing is sent and the state is not saved.
+- With no decision to send, the state is saved (the status changes), unless the status is `unknown`.
+- One commute failing never stops the others.
+- Two runs in the same minute for the same state send once: the state saved by the first stops the second.
+
+## 16. Repository layout
 
 ```
 .
