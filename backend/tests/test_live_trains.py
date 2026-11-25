@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app import realtime, trains
-from app.realtime import IN_TRANSIT_TO, STOPPED_AT, Observation, StopTime
+from app.realtime import IN_TRANSIT_TO, STOPPED_AT, Observation, StopPrediction
 from app.segments import Polyline, path_between
 from tests.live_helpers import EAST, feed_bytes, small_network
 
@@ -18,7 +18,10 @@ def test_parse_joins_vehicle_with_its_trip_update():
     (obs,) = realtime.parse_feed(data)
     assert (obs.trip_id, obs.route_id, obs.stop_id) == ("t1", "A", "A02S")
     assert (obs.status, obs.stop_sequence, obs.timestamp) == (IN_TRANSIT_TO, 7, 995)
-    assert obs.upcoming == (StopTime("A02S", 1_030, 1_050), StopTime("A03S", 1_100, None))
+    assert obs.upcoming == (
+        StopPrediction("A02S", 1_030, 1_050),
+        StopPrediction("A03S", 1_100, None),
+    )
 
 
 def test_a_trip_without_a_vehicle_is_not_on_the_map():
@@ -105,7 +108,7 @@ def test_platform_ids_resolve_to_their_station(network):
 
 
 def test_a_standing_train_leaves_at_its_departure_time_and_arrives_at_the_next_arrival(network):
-    ahead = [StopTime("A02S", 990, 1_040), StopTime("A03S", 1_100, 1_110)]
+    ahead = [StopPrediction("A02S", 990, 1_040), StopPrediction("A03S", 1_100, 1_110)]
     r = trains.build_record("ace", obs("A02S", STOPPED_AT, ahead=ahead), network, None)
     assert (r["from"], r["to"], r["t0"], r["t1"]) == ("A02", "A03", 1_040, 1_100)
     assert r["id"] == "ace:t1" and r["dir"] == "S" and r["route"] == "A"
@@ -113,7 +116,7 @@ def test_a_standing_train_leaves_at_its_departure_time_and_arrives_at_the_next_a
 
 
 def test_a_standing_train_whose_stop_is_no_longer_listed_leaves_now(network):
-    ahead = [StopTime("A03S", 1_100, None)]
+    ahead = [StopPrediction("A03S", 1_100, None)]
     r = trains.build_record("ace", obs("A02S", STOPPED_AT, ahead=ahead, ts=1_000), network, None)
     assert (r["from"], r["to"], r["t0"], r["t1"]) == ("A02", "A03", 1_000, 1_100)
 
@@ -125,7 +128,7 @@ def test_a_train_at_the_end_of_its_line_does_not_move(network):
 
 
 def test_a_moving_train_with_no_history_waits_at_the_station_it_is_heading_for(network):
-    ahead = [StopTime("A03S", 1_090, None)]
+    ahead = [StopPrediction("A03S", 1_090, None)]
     r = trains.build_record("ace", obs("A03S", IN_TRANSIT_TO, ahead=ahead), network, None)
     assert (r["from"], r["to"], r["t1"]) == ("A03", "A03", 1_090)
     assert len(r["path"]) == 1
@@ -134,11 +137,13 @@ def test_a_moving_train_with_no_history_waits_at_the_station_it_is_heading_for(n
 def test_a_moving_train_knows_where_it_came_from_when_the_last_poll_saw_the_stop_before(network):
     standing = trains.build_record(
         "ace",
-        obs("A02S", STOPPED_AT, ahead=[StopTime("A03S", 1_100, None)], seq=10, ts=1_000),
+        obs("A02S", STOPPED_AT, ahead=[StopPrediction("A03S", 1_100, None)], seq=10, ts=1_000),
         network,
         None,
     )
-    moving = obs("A03S", IN_TRANSIT_TO, ahead=[StopTime("A03S", 1_100, None)], seq=11, ts=1_050)
+    moving = obs(
+        "A03S", IN_TRANSIT_TO, ahead=[StopPrediction("A03S", 1_100, None)], seq=11, ts=1_050
+    )
     r = trains.build_record("ace", moving, network, standing)
     assert (r["from"], r["to"], r["t0"], r["t1"]) == ("A02", "A03", 1_050, 1_100)
 
@@ -146,19 +151,19 @@ def test_a_moving_train_knows_where_it_came_from_when_the_last_poll_saw_the_stop
 def test_a_moving_train_keeps_its_stretch_on_later_polls(network):
     first = trains.build_record(
         "ace",
-        obs("A02S", STOPPED_AT, ahead=[StopTime("A03S", 1_100, None)], seq=10, ts=1_000),
+        obs("A02S", STOPPED_AT, ahead=[StopPrediction("A03S", 1_100, None)], seq=10, ts=1_000),
         network,
         None,
     )
     en_route = trains.build_record(
         "ace",
-        obs("A03S", IN_TRANSIT_TO, ahead=[StopTime("A03S", 1_100, None)], seq=11, ts=1_040),
+        obs("A03S", IN_TRANSIT_TO, ahead=[StopPrediction("A03S", 1_100, None)], seq=11, ts=1_040),
         network,
         first,
     )
     later = trains.build_record(
         "ace",
-        obs("A03S", IN_TRANSIT_TO, ahead=[StopTime("A03S", 1_105, None)], seq=11, ts=1_070),
+        obs("A03S", IN_TRANSIT_TO, ahead=[StopPrediction("A03S", 1_105, None)], seq=11, ts=1_070),
         network,
         en_route,
     )
@@ -168,11 +173,14 @@ def test_a_moving_train_keeps_its_stretch_on_later_polls(network):
 
 def test_a_gap_in_stops_means_the_departure_is_not_known(network):
     before = trains.build_record(
-        "ace", obs("A01S", STOPPED_AT, ahead=[StopTime("A02S", 1_020, None)], seq=5), network, None
+        "ace",
+        obs("A01S", STOPPED_AT, ahead=[StopPrediction("A02S", 1_020, None)], seq=5),
+        network,
+        None,
     )
     r = trains.build_record(
         "ace",
-        obs("A04S", IN_TRANSIT_TO, ahead=[StopTime("A04S", 1_300, None)], seq=8, ts=1_200),
+        obs("A04S", IN_TRANSIT_TO, ahead=[StopPrediction("A04S", 1_300, None)], seq=8, ts=1_200),
         network,
         before,
     )
@@ -184,7 +192,7 @@ def test_a_train_at_an_unknown_stop_is_left_out(network):
 
 
 def test_every_segment_lasts_at_least_the_minimum(network):
-    ahead = [StopTime("A02S", None, 1_000), StopTime("A03S", 1_000, None)]
+    ahead = [StopPrediction("A02S", None, 1_000), StopPrediction("A03S", 1_000, None)]
     r = trains.build_record("ace", obs("A02S", STOPPED_AT, ahead=ahead, ts=1_000), network, None)
     assert r["t1"] - r["t0"] >= trains.MIN_SEGMENT_S
 
@@ -239,7 +247,9 @@ def test_the_stream_log_describes_each_train_that_was_set_or_removed(network):
     moving = trains.build_record(
         "ace",
         obs(
-            "A02S", STOPPED_AT, ahead=[StopTime("A02S", 990, 1_040), StopTime("A03S", 1_100, None)]
+            "A02S",
+            STOPPED_AT,
+            ahead=[StopPrediction("A02S", 990, 1_040), StopPrediction("A03S", 1_100, None)],
         ),
         network,
         None,

@@ -29,7 +29,8 @@ from .buses import BusNetwork
 from .cache import make_client
 from .db import make_pool
 from .live import BUS_FEED, LiveKeys, LiveStore
-from .realtime import SUBWAY_FEEDS, parse_feed, parse_vehicle_positions
+from .predictions import PredictionStore
+from .realtime import SUBWAY_FEEDS, parse_subway_feed, parse_vehicle_positions
 from .segments import Polyline
 from .settings import Settings
 
@@ -66,8 +67,10 @@ class Ingestor:
         *,
         stale_after_s: float = 180,
         clock: Callable[[], float] = time.monotonic,
+        predictions: PredictionStore | None = None,
     ):
         self._store = store
+        self._predictions = predictions
         self._network = network
         self._fetch = fetch
         self._feeds = list(feeds)
@@ -82,7 +85,7 @@ class Ingestor:
         """Process one fetched feed: compare with what is stored and publish the difference."""
         report = FeedReport(feed)
         try:
-            observations = parse_feed(data)
+            observations, predictions = parse_subway_feed(data)
         except ValueError as e:
             return self.failed(feed, str(e))
         previous = self._store.feed_records(feed)
@@ -91,6 +94,8 @@ class Ingestor:
         report.trains, report.changed, report.removed = len(current), len(changed), len(gone)
         report.changed_records, report.removed_ids = changed, gone
         report.rev = self._store.publish(feed, changed, gone)
+        if self._predictions:
+            self._predictions.replace(feed, predictions)
         self._last_ok[feed] = self._clock()
         return report
 
@@ -319,7 +324,13 @@ def run(
             response.raise_for_status()
             return response.content
 
-        ingestor = Ingestor(store, network, fetch, stale_after_s=settings.live_stale_after_s)
+        ingestor = Ingestor(
+            store,
+            network,
+            fetch,
+            stale_after_s=settings.live_stale_after_s,
+            predictions=PredictionStore(client, settings.cache_prefix, settings.live_ttl_s),
+        )
         bus_ingestor: BusIngestor | None = None
         if bus_network is not None and bus_key:
             key = bus_key
