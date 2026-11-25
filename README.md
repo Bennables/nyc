@@ -149,6 +149,19 @@ Each train has an arrow showing which way it is heading, and clicking one locks 
 - The static data must be loaded first, because positions are worked out from the stations and line shapes in Postgres.
 - Settings (`LIVE_POLL_INTERVAL_S` and others) are in `backend/.env.example`.
 
+## Commutes
+
+A user signs in with Google, saves the subway commute they make every day (the rides, and when they usually leave and must arrive), and is sent a text message when delays or a gap in service put it at risk.
+The API is built and tested, and the screens are not built yet.
+
+- `uv run python -m app.watch` is the process that does the watching and the messaging. It looks at each commute for the hour before it leaves, every 30 seconds. `--once` looks one time and exits.
+- It reads the predicted trains the ingest worker keeps in Redis, so `python -m app.ingest` must be running too.
+- Signing in needs a Google OAuth client (Google Cloud console, "Web application") whose redirect URI is `PUBLIC_URL` plus `/api/auth/google/callback`, and `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` in `backend/.env`.
+- Messages need a Twilio account: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER`. Without them the messages are written to the log instead of sent.
+  Texting US numbers outside Twilio's trial needs a registered sender (A2P 10DLC), which takes days to approve, so start it early.
+- A user must prove their phone with a code and agree to messages before anything is sent to it.
+- See `docs/DESIGN.md` section 15 for the rules, the endpoints and what is not built.
+
 See `docs/DESIGN.md` section 14 for how it works and what was measured.
 
 ## Data model

@@ -1,7 +1,7 @@
 # NYC Transit - Design Document
 
-Version: 0.4.1
-Status: describes the system as built on 2026-11-18, with the subway feed and all six bus feeds loaded, and live subway trains on the map.
+Version: 0.5.0
+Status: describes the system as built on 2026-11-25, with the subway feed and all six bus feeds loaded, live trains and buses on the map, and signed-in users who save commutes and are messaged when one is at risk (the sign-in and the API are built, the screens for them are not).
 Section 4.5 explains the loader's performance.
 This is the current design. The log of changes is in [WHAT_CHANGED.md](WHAT_CHANGED.md), and the specific changes made in each version are in [versions/](versions/).
 Sections marked "Proposal" are ideas for later and are not decisions.
@@ -29,7 +29,8 @@ The project is planned in two phases:
 
 - Real-time bus positions, arrival predictions or service alerts. Live subway train positions are built (section 14).
 - Trip planning or routing.
-- User accounts, saved places or any write path in the API.
+- Planning a trip. A user picks the rides of a commute themselves (section 15).
+- Anything a user can change besides their own account and commutes.
 - Production deployment (no Dockerfile, CI or hosting is defined).
 
 ## 2. System architecture
@@ -406,6 +407,10 @@ Everything is in the connection's `search_path` schema, which is `public` normal
 | `bus_stop_route`       | `(stop_id, route_id)`                  | Which routes serve a stop. |
 | `line`                 | `id` (identity)                        | One simplified geometry per row. `coords` is JSONB `[[lon, lat], ...]`. Indexed by `route_id`. |
 | `proximity_link`       | `(from_mode, from_id, to_mode, to_id)` | Derived links with `distance_m` and `walk_seconds`. |
+| `route_pattern`        | `(route_id, direction, pattern_no, position)` | The distinct ordered lists of stations that subway trips call at, by direction (section 15.3). |
+| `app_user`             | `id` (identity)                        | A user: Google account id, email, and the phone if verified (section 15.7). Never touched by a dataset reload. |
+| `commute`, `commute_leg` | `id`; `(commute_id, position)`       | A user's saved commutes and their legs. The ids of routes and stations in a leg are not foreign keys, so a reload cannot touch them. |
+| `phone_verification`, `notify_state`, `notification_log` | | The pending phone code, what the watcher has told a user on a date, and the messages sent or tried. |
 | `dataset_meta`         | `id` (always true)                     | One row with the dataset `version`, load time and the proximity parameters used. |
 | `schema_migrations`    | `name`                                 | Which migration files have been applied. |
 
@@ -765,6 +770,11 @@ The application connects as `nyc_transit` only.
 | `LIVE_TTL_S`   | env or `.env`          | How long stored trains survive without the worker. Default 300 |
 | `LIVE_STALE_AFTER_S` | env or `.env`    | A feed failing this long loses its trains. Default 180 |
 | `LIVE_FETCH_TIMEOUT_S` | env or `.env`  | Timeout for one feed request. Default 10  |
+| `SESSION_SECRET` | env or `.env`        | Signs the login cookie. Without it sessions end at each restart |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | env or `.env` | Sign-in with Google. Without them `/api/auth/google/login` answers 503 |
+| `PUBLIC_URL`   | env or `.env`          | Where the browser reaches the app, for the sign-in redirect. Default `http://localhost:5173` |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | env or `.env` | SMS. Without all three, messages are only logged |
+| `WATCH_LEAD_S`, `WATCH_INTERVAL_S` | env or `.env` | The watcher looks at a commute this long before it leaves (default 3600), every this many seconds (default 30) |
 | `API_TARGET`   | env or `frontend/.env` | Backend URL for the dev proxy              |
 
 Both `backend/.env.example` and `frontend/.env.example` document every setting, and a variable set in the shell overrides the `.env` file.
@@ -784,7 +794,7 @@ With it the server stops in about 4 seconds, and logs a cancelled task for each 
 
 ## 11. Testing and quality
 
-### 11.1 Backend (163 tests, about 30 seconds)
+### 11.1 Backend (1224 tests, about 35 seconds)
 
 | Area                               | What is covered |
 | ---------------------------------- | --- |
@@ -973,6 +983,7 @@ An average record is 258 bytes with 5 path points, and the whole state is 160 KB
 | `{prefix}:live:trains:{feed}` | hash | One per feed (`ace`, `bdfm`, ...). Train id to record, as JSON. The current state of that feed. Expires 300 s after the feed's last poll |
 | `{prefix}:live:rev` | counter | Goes up by one with every announced change |
 | `{prefix}:live:updates` | channel | One message per change: `{"rev", "set": [records], "remove": [ids]}` |
+| `{prefix}:live:predictions:{feed}` | hash | Trip id to the trip's predicted stops, for the commute watcher (section 15.4). Not published. Replaced on each poll, and expires like the trains |
 
 The worker keeps no train state of its own.
 Each poll it reads the stored trains of that feed, from the feed's own hash and no other, builds the new records and compares them: a train is changed when its stretch differs or its times moved by more than 10 seconds, and removed when it has left the feed.
@@ -1046,11 +1057,11 @@ Against the real MTA feeds and a real browser on 2026-11-18, through the Vite pr
 - **Interaction with a train.** Hovering or clicking a train does nothing. The feed has no destination name to show.
 - **More than one worker.** See section 13.
 
-## 15. Commutes (proposal, being built)
+## 15. Commutes
 
 A signed-in user saves a commute: the same chain of rides and walks they take on chosen days.
 The app watches the live trains before the usual leave time and sends an SMS when the commute is at risk.
-Everything below is the contract the code and its tests are written to.
+The tests were written from this section before the code, and the code is checked against them.
 Times are epoch seconds (UTC) inside the code, and local New York time (`America/New_York`, DST aware) at the edges: what the user types, and what a message says.
 
 ### 15.1 What a commute is
@@ -1176,11 +1187,11 @@ WORSE_BY_S = 300
 `Notifier` is a protocol with `send(to: str, body: str) -> None`.
 `TwilioNotifier(account_sid, auth_token, from_number, *, client=None)` posts a form to `https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json` with `To`, `From` and `Body`, using HTTP basic auth.
 It raises `NotifyError` for any non-2xx answer or network error, and the error text never contains the auth token.
-`LogNotifier` only logs, and is used when Twilio is not configured.
+`LogNotifier` only logs, and is used when Twilio is not configured (`notify.make_notifier`).
 
 ### 15.7 Storing commutes
 
-Migration `0003_commutes.sql` adds:
+Migration `0004_commutes.sql` adds (`0003_route_pattern.sql` adds the patterns of 15.3):
 
 - `app_user(id, google_sub unique, email, phone, phone_verified_at, sms_opt_in, created_at)`.
 - `commute(id, user_id -> app_user on delete cascade, name, days, leave_time, arrive_by, start_walk_s, end_walk_s, margin_s, gap_s, active, created_at)`.
@@ -1254,6 +1265,28 @@ For each active commute whose weekday (local) is in `days`, with `leave_at` the 
 - With no decision to send, the state is saved (the status changes), unless the status is `unknown`.
 - One commute failing never stops the others.
 - Two runs in the same minute for the same state send once: the state saved by the first stops the second.
+- Each commute has its own database transaction.
+  The state is saved before the message goes, and kept only once it has gone, so a failed message is tried again and a sent one is never forgotten.
+
+### 15.10 Verified
+
+- 1224 backend tests pass, of which about 950 are for this feature, written from this section first.
+- The real API, the real watcher and the real dataset were run together on a scratch Postgres and Redis:
+  a commute made from the stations 125 and 132 of line 1 gets the direction `S`, and the reverse `N`;
+  a route that does not stop at a station is refused with a message; a request that is not JSON gets 415, and one without a session 401.
+- The watcher, with trains on time, said nothing.
+  With a crawling train it sent one message, and did not repeat it on the next look.
+  When the trains recovered it sent one "back to normal", then was quiet again.
+
+### 15.11 Not built
+
+- The screens: sign in, saving a commute, verifying a phone and seeing a commute's status.
+  The API for all of them is built.
+- A real Twilio account.
+  Sending text messages to US numbers needs a registered sender (A2P 10DLC) before it works outside a trial, and a Google OAuth client with `PUBLIC_URL` plus `/api/auth/google/callback` as its redirect URI.
+- A limit on how many commutes a user may save.
+- Buses in a commute, and the MTA's alerts feed (for warnings earlier than the predictions reach).
+- A leave time just after midnight, or a commute whose window crosses midnight.
 
 ## 16. Repository layout
 

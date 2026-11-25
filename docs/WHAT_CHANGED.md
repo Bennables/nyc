@@ -7,6 +7,7 @@ The full design at an earlier version can be viewed from git with the command gi
 
 | Version | Date       | Kind   | What changed                                     | Commits                                                                     | Details                           |
 | ------- | ---------- | ------ | ------------------------------------------------ | --------------------------------------------------------------------------- | --------------------------------- |
+| 0.5.0   | 2026-11-25 | system | commutes: sign in, save one, get a text when it is at risk | to be recorded | [v0.5.0.md](versions/v0.5.0.md)   |
 | 0.4.1   | 2026-11-18 | system | train direction, following a train, stream log   | `c6c0464`, `c2caf32`                                                        | [v0.4.1.md](versions/v0.4.1.md)   |
 | 0.4.0   | 2026-11-18 | system | live subway trains on the map                    | `f2dc299`, `89374a8`, `cbfe971`, `95d7b6a`, `bbd93ed`, `d6a5e15`, `e5901d8` | [v0.4.0.md](versions/v0.4.0.md)   |
 | 0.3.4   | 2026-11-18 | system | a script downloads the feeds                     | `e0b96ac`, `c006b9e`                                                        | [v0.3.4.md](versions/v0.3.4.md)   |
