@@ -17,9 +17,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+
+from app import notify
 from app.commutes import Leg, LegResult, Verdict
 from app.notify import (
     MAX_PROBLEM_MESSAGES,
+    RECOVERY_LOOKS,
     WORSE_BY_S,
     Decision,
     LogNotifier,
@@ -29,8 +32,6 @@ from app.notify import (
     decide,
     format_message,
 )
-
-from app import notify
 
 NEW_YORK = ZoneInfo("America/New_York")
 
@@ -108,10 +109,18 @@ def unknown() -> Verdict:
 
 
 def state(
-    status: str, sent_problem: bool = False, sent_count: int = 0, last: int | None = None
+    status: str,
+    sent_problem: bool = False,
+    sent_count: int = 0,
+    last: int | None = None,
+    ok_looks: int = 0,
 ) -> NotifyState:
     return NotifyState(
-        status=status, sent_problem=sent_problem, sent_count=sent_count, last_sent_slack_s=last
+        status=status,
+        sent_problem=sent_problem,
+        sent_count=sent_count,
+        last_sent_slack_s=last,
+        ok_looks=ok_looks,
     )
 
 
@@ -121,6 +130,7 @@ def state(
 def test_constants_are_the_ones_in_the_design():
     assert MAX_PROBLEM_MESSAGES == 3
     assert WORSE_BY_S == 300
+    assert RECOVERY_LOOKS == 4
 
 
 def test_notifier_protocol_and_both_notifiers_have_send():
@@ -275,24 +285,69 @@ TRANSITIONS = {
         None,
         state("gap", True, 2, -400),
     ),
-    # Recovery.
-    "problem-then-ok": (
+    # Recovery: only after RECOVERY_LOOKS ok looks in a row, so a train that jitters between made
+    # and missed does not send a message each time.
+    "first-ok-look-after-a-problem-says-nothing": (
         state("late", True, 1, -120),
+        ok(900),
+        None,
+        state("ok", True, 1, -120, ok_looks=1),
+    ),
+    "gap-problem-then-the-first-ok-look": (
+        state("gap", True, 1, 900),
+        ok(1000),
+        None,
+        state("ok", True, 1, 900, ok_looks=1),
+    ),
+    "ok-looks-are-counted": (
+        state("ok", True, 1, -120, ok_looks=2),
+        ok(900),
+        None,
+        state("ok", True, 1, -120, ok_looks=3),
+    ),
+    "the-last-ok-look-recovers": (
+        state("ok", True, 1, -120, ok_looks=RECOVERY_LOOKS - 1),
         ok(900),
         "recovered",
         state("ok", False, 1, -120),
     ),
-    "gap-problem-then-ok": (
-        state("gap", True, 1, 900),
+    "gap-problem-recovers-on-the-last-ok-look": (
+        state("ok", True, 1, 900, ok_looks=RECOVERY_LOOKS - 1),
         ok(1000),
         "recovered",
         state("ok", False, 1, 900),
     ),
     "recovered-keeps-the-count": (
-        state("late", True, 2, -700),
+        state("ok", True, 2, -700, ok_looks=RECOVERY_LOOKS - 1),
         ok(900),
         "recovered",
         state("ok", False, 2, -700),
+    ),
+    # A look that is a problem again starts the count of ok looks over.
+    "a-problem-look-resets-the-ok-looks-late": (
+        state("ok", True, 1, -120, ok_looks=RECOVERY_LOOKS - 1),
+        late(-120),
+        None,
+        state("late", True, 1, -120),
+    ),
+    "a-problem-look-resets-the-ok-looks-gap": (
+        state("ok", True, 1, 900, ok_looks=2),
+        gap(900),
+        None,
+        state("gap", True, 1, 900),
+    ),
+    "a-worse-look-sends-and-resets-the-ok-looks": (
+        state("ok", True, 1, -120, ok_looks=2),
+        late(-120 - WORSE_BY_S),
+        "worse",
+        state("late", True, 2, -120 - WORSE_BY_S),
+    ),
+    # Unknown neither counts as an ok look nor breaks the run.
+    "unknown-keeps-the-ok-looks": (
+        state("ok", True, 1, -120, ok_looks=2),
+        unknown(),
+        None,
+        state("ok", True, 1, -120, ok_looks=2),
     ),
     # Nothing outstanding and ok: nothing to say, the status is still stored.
     "none-and-ok": (None, ok(900), None, state("ok")),
@@ -347,7 +402,7 @@ TRANSITIONS = {
         state("late", True, MAX_PROBLEM_MESSAGES, 900),
     ),
     "recovered-is-sent-after-the-cap": (
-        state("late", True, MAX_PROBLEM_MESSAGES, -100),
+        state("ok", True, MAX_PROBLEM_MESSAGES, -100, ok_looks=RECOVERY_LOOKS - 1),
         ok(900),
         "recovered",
         state("ok", False, MAX_PROBLEM_MESSAGES, -100),
@@ -466,11 +521,19 @@ def test_an_improvement_does_not_lower_the_bar_for_the_next_worse():
 
 
 def test_unknown_in_the_middle_changes_nothing():
-    decisions = run_day([late(-120), unknown(), late(-120), unknown(), unknown(), ok()])
-    assert [d.kind for d in decisions] == ["problem", None, None, None, None, "recovered"]
+    decisions = run_day(
+        [late(-120), unknown(), late(-120), unknown(), unknown(), *[ok()] * RECOVERY_LOOKS]
+    )
+    assert [d.kind for d in decisions] == [
+        "problem",
+        *[None] * 4,
+        *[None] * (RECOVERY_LOOKS - 1),
+        "recovered",
+    ]
     assert decisions[1].state == state("late", True, 1, -120)
     assert decisions[3].state == state("late", True, 1, -120)
-    assert decisions[5].state == state("ok", False, 1, -120)
+    assert decisions[5].state == state("ok", True, 1, -120, ok_looks=1)
+    assert decisions[-1].state == state("ok", False, 1, -120)
 
 
 def test_gap_then_unknown_then_late_is_still_worse():
@@ -494,25 +557,30 @@ def test_late_then_gap_then_late_again_is_worse_on_the_way_back():
     assert decisions[2].state == state("late", True, 2, -100)
 
 
+SETTLED = [ok()] * RECOVERY_LOOKS  # enough ok looks in a row to recover
+
+
 def test_three_problems_then_silence_but_the_recovery_still_goes():
-    decisions = run_day([late(-100), ok(), late(-200), ok(), gap(700), ok(), late(-500), gap(800)])
-    assert [d.kind for d in decisions] == [
-        "problem",
-        "recovered",
-        "problem",
-        "recovered",
-        "problem",
-        "recovered",
+    decisions = run_day(
+        [late(-100), *SETTLED, late(-200), *SETTLED, gap(700), *SETTLED, late(-500), gap(800)]
+    )
+    kinds = [d.kind for d in decisions]
+    quiet = [None] * (RECOVERY_LOOKS - 1)
+    assert kinds == [
+        "problem", *quiet, "recovered",
+        "problem", *quiet, "recovered",
+        "problem", *quiet, "recovered",
         None,
         None,
-    ]
+    ]  # fmt: skip
+    n = RECOVERY_LOOKS + 1  # looks in one problem and its recovery
     assert decisions[0].state == state("late", True, 1, -100)
-    assert decisions[1].state == state("ok", False, 1, -100)
-    assert decisions[2].state == state("late", True, 2, -200)
-    assert decisions[4].state == state("gap", True, 3, 700)
-    assert decisions[5].state == state("ok", False, 3, 700)
-    assert decisions[6].state == state("late", False, 3, 700)
-    assert decisions[7].state == state("gap", False, 3, 700)
+    assert decisions[n - 1].state == state("ok", False, 1, -100)
+    assert decisions[n].state == state("late", True, 2, -200)
+    assert decisions[2 * n].state == state("gap", True, 3, 700)
+    assert decisions[3 * n - 1].state == state("ok", False, 3, 700)
+    assert decisions[-2].state == state("late", False, 3, 700)
+    assert decisions[-1].state == state("gap", False, 3, 700)
     # Back to normal: nothing outstanding, so nothing to say, and still no problem message.
     more = run_day([ok(), late(-900)], previous=decisions[-1].state)
     assert [d.kind for d in more] == [None, None]
@@ -520,27 +588,36 @@ def test_three_problems_then_silence_but_the_recovery_still_goes():
 
 
 def test_the_cap_holds_for_worse_and_recovery_comes_after_it():
-    decisions = run_day([late(-100), late(-400), late(-700), late(-1000), late(-5000), ok()])
+    decisions = run_day([late(-100), late(-400), late(-700), late(-1000), late(-5000), *SETTLED])
     assert [d.kind for d in decisions] == [
         "problem",
         "worse",
         "worse",
         None,
         None,
+        *[None] * (RECOVERY_LOOKS - 1),
         "recovered",
     ]
     assert decisions[2].state == state("late", True, 3, -700)
     assert decisions[3].state == state("late", True, 3, -700)
     assert decisions[4].state == state("late", True, 3, -700)
-    assert decisions[5].state == state("ok", False, 3, -700)
+    assert decisions[-1].state == state("ok", False, 3, -700)
 
 
 def test_the_cap_counts_problem_and_worse_messages_together():
-    decisions = run_day([late(-100), late(-500), ok(), late(-300), late(-900), late(-2000)])
-    assert [d.kind for d in decisions] == ["problem", "worse", "recovered", "problem", None, None]
+    decisions = run_day([late(-100), late(-500), *SETTLED, late(-300), late(-900), late(-2000)])
+    assert [d.kind for d in decisions] == [
+        "problem",
+        "worse",
+        *[None] * (RECOVERY_LOOKS - 1),
+        "recovered",
+        "problem",
+        None,
+        None,
+    ]
     # problem (1), worse (2), recovered, problem (3): the count is 3, so no more can go.
-    assert decisions[3].state == state("late", True, 3, -300)
-    assert decisions[5].state == state("late", True, 3, -300)
+    assert decisions[-3].state == state("late", True, 3, -300)
+    assert decisions[-1].state == state("late", True, 3, -300)
 
 
 def test_a_new_local_date_starts_again_from_nothing():
@@ -1097,3 +1174,46 @@ def test_log_notifier_does_not_log_secrets(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
     LogNotifier().send(TO, "hello")
     assert TOKEN not in caplog.text
+
+
+# --- decide: a connection on the edge ----------------------------------------------------------
+
+
+def test_recovery_comes_on_the_last_of_the_ok_looks_and_not_before():
+    decisions = run_day([late(-120), *[ok()] * RECOVERY_LOOKS])
+    assert [d.kind for d in decisions] == ["problem", *[None] * (RECOVERY_LOOKS - 1), "recovered"]
+    assert decisions[-1].state == state("ok", False, 1, -120)
+
+
+def test_a_verdict_that_flips_every_look_sends_one_message_not_one_per_flip():
+    # A transfer that sits on the edge: the next train is made on one look and missed on the next
+    # (design doc 15.6). It used to send "problem", "recovered", "problem", ... up to six messages.
+    flips = [late(540), ok(900)] * 20
+    decisions = run_day(flips)
+    assert [d.kind for d in decisions if d.kind] == ["problem"]
+
+
+def test_a_verdict_that_flips_every_look_never_recovers_until_it_settles():
+    # Two ok looks, a late one that starts the count over, then four ok looks: recovered on the
+    # fourth of them, and the fifth has nothing left to recover from.
+    decisions = run_day([late(540), ok(900), late(540), *[ok(900)] * 5])
+    assert [d.kind for d in decisions] == [
+        "problem",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "recovered",
+        None,
+    ]
+
+
+def test_recovery_after_a_settled_spell_still_lets_a_new_problem_through():
+    decisions = run_day([late(540), *[ok(900)] * RECOVERY_LOOKS, late(540)])
+    assert [d.kind for d in decisions] == [
+        "problem",
+        *[None] * (RECOVERY_LOOKS - 1),
+        "recovered",
+        "problem",
+    ]

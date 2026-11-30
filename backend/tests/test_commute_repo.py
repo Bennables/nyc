@@ -136,6 +136,34 @@ def add_state(conn, commute_id: int, day: dt.date = dt.date(2030, 1, 7)) -> None
     )
 
 
+# --- notify state ---------------------------------------------------------------------------
+
+
+def test_notify_state_keeps_the_ok_looks_in_a_row(repo, conn, make_user):
+    from app.notify import NotifyState
+
+    user = make_user()
+    cid = repo.create_commute(conn, user["id"], new_commute(legs=two_rides()))
+    day = dt.date(2030, 1, 7)
+    assert repo.get_notify_state(conn, cid, day) is None
+
+    first = NotifyState("ok", True, 2, -120, 1)
+    repo.save_notify_state(conn, cid, day, first)
+    assert repo.get_notify_state(conn, cid, day) == first
+
+    # A second save for the same commute and date replaces the row, ok_looks included.
+    second = NotifyState("ok", False, 2, -120, 0)
+    repo.save_notify_state(conn, cid, day, second)
+    assert repo.get_notify_state(conn, cid, day) == second
+
+
+def test_a_state_row_written_before_ok_looks_existed_reads_as_zero(repo, conn, make_user):
+    user = make_user()
+    cid = repo.create_commute(conn, user["id"], new_commute(legs=two_rides()))
+    add_state(conn, cid)  # the column list of before: no ok_looks
+    assert repo.get_notify_state(conn, cid, dt.date(2030, 1, 7)).ok_looks == 0
+
+
 # --- users -----------------------------------------------------------------------------------
 
 

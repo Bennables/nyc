@@ -23,6 +23,11 @@ log = logging.getLogger("app.notify")
 MAX_PROBLEM_MESSAGES = 3
 # How much less spare time than in the last message counts as worse.
 WORSE_BY_S = 300
+# Looks in a row that must be ok before "back to normal" is sent. The verdict is a step: a
+# connection made by a second is ok, and missed by a second costs a whole headway, so a train that
+# jitters around that edge flips the verdict at every look. Each flip would otherwise send a
+# message. At the watcher's 30 s interval, four looks are two minutes.
+RECOVERY_LOOKS = 4
 SMS_MAX_CHARS = 160
 
 Kind = Literal["problem", "worse", "recovered"]
@@ -36,6 +41,7 @@ class NotifyState:
     sent_problem: bool  # a problem message went out, and no recovery has followed it
     sent_count: int  # problem and worse messages sent so far
     last_sent_slack_s: int | None  # the slack in the last problem or worse message
+    ok_looks: int = 0  # ok looks in a row since the last problem look, while a problem is open
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,12 +57,15 @@ def decide(previous: NotifyState | None, verdict: Verdict) -> Decision:
     base = previous or NotifyState(verdict.status, False, 0, None)
 
     if verdict.status == "ok":
-        if base.sent_problem:
-            return Decision("recovered", replace(base, status="ok", sent_problem=False))
-        return Decision(None, replace(base, status="ok"))
+        if not base.sent_problem:
+            return Decision(None, replace(base, status="ok", ok_looks=0))
+        looks = base.ok_looks + 1
+        if looks >= RECOVERY_LOOKS:
+            return Decision("recovered", replace(base, status="ok", sent_problem=False, ok_looks=0))
+        return Decision(None, replace(base, status="ok", ok_looks=looks))
 
-    # late or gap
-    quiet = Decision(None, replace(base, status=verdict.status))
+    # late or gap: a problem look, so any run of ok looks starts over
+    quiet = Decision(None, replace(base, status=verdict.status, ok_looks=0))
     if base.sent_count >= MAX_PROBLEM_MESSAGES:
         return quiet
     if not base.sent_problem:
@@ -65,7 +74,7 @@ def decide(previous: NotifyState | None, verdict: Verdict) -> Decision:
         kind = "worse"
     else:
         return quiet
-    sent = NotifyState(verdict.status, True, base.sent_count + 1, verdict.slack_s)
+    sent = NotifyState(verdict.status, True, base.sent_count + 1, verdict.slack_s, 0)
     return Decision(kind, sent)
 
 

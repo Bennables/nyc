@@ -258,7 +258,7 @@ def get_notify_state(
     conn: psycopg.Connection, commute_id: int, service_date: dt.date
 ) -> NotifyState | None:
     r = conn.execute(
-        "SELECT status, sent_problem, sent_count, last_sent_slack_s FROM notify_state "
+        "SELECT status, sent_problem, sent_count, last_sent_slack_s, ok_looks FROM notify_state "
         "WHERE commute_id = %s AND service_date = %s",
         (commute_id, service_date),
     ).fetchone()
@@ -270,10 +270,10 @@ def save_notify_state(
 ) -> None:
     conn.execute(
         "INSERT INTO notify_state (commute_id, service_date, status, sent_problem, sent_count, "
-        "last_sent_slack_s) VALUES (%s, %s, %s, %s, %s, %s) "
+        "last_sent_slack_s, ok_looks) VALUES (%s, %s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (commute_id, service_date) DO UPDATE SET status = EXCLUDED.status, "
         "sent_problem = EXCLUDED.sent_problem, sent_count = EXCLUDED.sent_count, "
-        "last_sent_slack_s = EXCLUDED.last_sent_slack_s",
+        "last_sent_slack_s = EXCLUDED.last_sent_slack_s, ok_looks = EXCLUDED.ok_looks",
         (
             commute_id,
             service_date,
@@ -281,6 +281,7 @@ def save_notify_state(
             state.sent_problem,
             state.sent_count,
             state.last_sent_slack_s,
+            state.ok_looks,
         ),
     )
 

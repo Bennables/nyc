@@ -325,6 +325,15 @@ class World:
         row.pop("service_date")
         return row
 
+    def ok_looks(self, commute_id: int) -> int:
+        """The ok looks in a row the database holds for the commute (its only date)."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT ok_looks FROM notify_state WHERE commute_id = %s", (commute_id,)
+            ).fetchone()
+        assert row is not None
+        return row["ok_looks"]
+
     def log(self, commute_id: int) -> list[dict]:
         with self.pool.connection() as conn:
             return commute_repo.notifications_for(conn, commute_id)

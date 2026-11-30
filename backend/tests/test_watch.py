@@ -19,6 +19,7 @@ import pytest
 
 from app import watch
 from app.db import make_pool, migrate
+from app.notify import RECOVERY_LOOKS
 
 from .conftest import cleanup, new_settings
 from .watch_helpers import (
@@ -46,6 +47,15 @@ LEAVE = local(2026, 3, 3, 8, 0)  # Tuesday, 08:00 local (EST)
 DAY = date(2026, 3, 3)
 LATE = 300  # slack that is late: under the 600 s margin
 OK = 1500  # slack that is fine
+
+
+def looks(world, start: float, slacks: list[int], **trip_kw) -> list:
+    """One look per slack, 30 s apart from `start`, with trains of that slack; the outcomes."""
+    outcomes = []
+    for i, slack in enumerate(slacks):
+        world.predictions.trips = trips_for(LEAVE, slack_s=slack, **trip_kw)
+        outcomes.append(world.run(start + 30 * i))
+    return outcomes
 
 
 # ---- fixtures ----------------------------------------------------------------------------------
@@ -384,13 +394,15 @@ def test_a_recovered_commute_sends_one_recovered_message(world):
     world.predictions.trips = trips_for(LEAVE, slack_s=LATE)
     world.run(LEAVE - 1800)
 
+    # Recovery takes RECOVERY_LOOKS ok looks in a row; the one after it has nothing left to say.
     ok_trips = trips_for(LEAVE, slack_s=OK)
-    world.predictions.trips = ok_trips
-    first = world.run(LEAVE - 1740)
-    second = world.run(LEAVE - 1680)
-
-    assert fields(only_outcome(first, cid)) == (cid, "ok", "recovered", True, None)
-    assert fields(only_outcome(second, cid)) == (cid, "ok", None, False, None)
+    runs = looks(world, LEAVE - 1740, [OK] * (RECOVERY_LOOKS + 1))
+    assert [fields(only_outcome(r, cid)) for r in runs] == [
+        *[(cid, "ok", None, False, None)] * (RECOVERY_LOOKS - 1),
+        (cid, "ok", "recovered", True, None),
+        (cid, "ok", None, False, None),
+    ]
+    assert len(world.notifier.sent) == 2
     assert len(world.notifier.sent) == 2
     body = world.notifier.sent[1][1]
     assert world.notifier.sent[1][0] == user.phone
@@ -580,21 +592,15 @@ def test_at_most_three_problem_and_worse_messages_are_sent_per_date(world):
 def test_recovered_messages_do_not_count_towards_the_cap_and_are_not_capped(world):
     user = world.add_user()
     cid = world.add_commute(user)
-    kinds = []
-    for i, slack in enumerate([LATE, OK, LATE, OK, LATE, OK, LATE, OK]):
-        world.predictions.trips = trips_for(LEAVE, slack_s=slack)
-        kinds.append(only_outcome(world.run(LEAVE - 1800 + 30 * i), cid).kind)
+    spells = ([LATE] + [OK] * RECOVERY_LOOKS) * 4  # four late spells, each followed by recovery
+    runs = looks(world, LEAVE - 1800, spells)
+    kinds = [only_outcome(r, cid).kind for r in runs]
 
     # Three problems, each followed by its recovery. The fourth late spell is not announced.
+    quiet = [None] * (RECOVERY_LOOKS - 1)
     assert kinds == [
-        "problem",
-        "recovered",
-        "problem",
-        "recovered",
-        "problem",
-        "recovered",
-        None,
-        None,
+        *["problem", *quiet, "recovered"] * 3,
+        *[None] * (RECOVERY_LOOKS + 1),
     ]
     assert [r["kind"] for r in world.log(cid)] == ["problem", "recovered"] * 3
     assert len(world.notifier.sent) == 6
@@ -609,11 +615,10 @@ def test_recovered_messages_do_not_count_towards_the_cap_and_are_not_capped(worl
 def test_a_capped_problem_still_saves_the_new_status(world):
     user = world.add_user()
     cid = world.add_commute(user)
-    for i, slack in enumerate([LATE, OK, LATE, OK, LATE, OK]):
-        world.predictions.trips = trips_for(LEAVE, slack_s=slack)
-        world.run(LEAVE - 1800 + 30 * i)
-    world.predictions.trips = trips_for(LEAVE, slack_s=LATE, wait_s=900)  # late again, capped
-    world.run(LEAVE - 1500)
+    spells = ([LATE] + [OK] * RECOVERY_LOOKS) * 3
+    looks(world, LEAVE - 1800, spells)
+    # Late again, with a long wait: capped, so nothing is sent, but the status is saved.
+    looks(world, LEAVE - 1800 + 30 * len(spells), [LATE], wait_s=900)
     assert world.state(cid)["status"] == "late"
     assert world.state(cid)["sent_problem"] is False
     assert len(world.notifier.sent) == 6
@@ -642,6 +647,30 @@ def test_a_new_local_date_starts_fresh_with_its_own_state_and_cap(world):
         (DAY, 3),
         (date(2026, 3, 4), 1),
     ]
+
+
+def test_a_connection_on_the_edge_sends_one_message_not_one_per_flip(world):
+    """The verdict flips at every look (a connection made, then missed, then made ...).
+
+    Before the ok looks were counted, this sent a problem and a recovery for every flip, up to six
+    messages in three minutes. It sends the one problem, and stays quiet until the trains settle.
+    """
+    user = world.add_user()
+    cid = world.add_commute(user)
+    flips = [LATE, OK] * 20 + [LATE]
+    runs = looks(world, LEAVE - 1800, flips)
+    kinds = [only_outcome(r, cid).kind for r in runs]
+    assert kinds == ["problem"] + [None] * (len(flips) - 1)
+    assert len(world.notifier.sent) == 1
+    assert [r["kind"] for r in world.log(cid)] == ["problem"]
+
+    # The trains settle: recovery comes on the last of the ok looks in a row.
+    runs = looks(world, LEAVE - 1800 + 30 * len(flips), [OK] * RECOVERY_LOOKS)
+    assert [only_outcome(r, cid).kind for r in runs] == [
+        *[None] * (RECOVERY_LOOKS - 1),
+        "recovered",
+    ]
+    assert [r["kind"] for r in world.log(cid)] == ["problem", "recovered"]
 
 
 def test_an_open_problem_does_not_carry_over_to_the_next_date(world):
@@ -700,9 +729,8 @@ def test_an_unknown_run_leaves_an_open_problem_alone(world):
     assert world.state(cid) == saved
     assert len(world.notifier.sent) == 1
 
-    world.predictions.trips = trips_for(LEAVE, slack_s=OK)
-    outcomes = world.run(LEAVE - 1680)
-    assert fields(only_outcome(outcomes, cid)) == (cid, "ok", "recovered", True, None)
+    runs = looks(world, LEAVE - 1680, [OK] * RECOVERY_LOOKS)
+    assert fields(only_outcome(runs[-1], cid)) == (cid, "ok", "recovered", True, None)
 
 
 def test_an_unknown_commute_does_not_stop_the_others(world):
@@ -849,17 +877,20 @@ def test_a_failed_recovered_message_is_retried(world):
     world.predictions.trips = trips_for(LEAVE, slack_s=LATE)
     world.run(LEAVE - 1800)
 
-    world.predictions.trips = trips_for(LEAVE, slack_s=OK)
     world.notifier.fail_all = True
-    failed = world.run(LEAVE - 1740)
-    out = only_outcome(failed, cid)
+    runs = looks(world, LEAVE - 1740, [OK] * RECOVERY_LOOKS)
+    for quiet in runs[:-1]:  # nothing is due yet, so nothing is tried
+        assert fields(only_outcome(quiet, cid)) == (cid, "ok", None, False, None)
+    out = only_outcome(runs[-1], cid)
     assert (out.status, out.kind, out.sent) == ("ok", "recovered", False)
     assert out.error
-    assert world.state(cid)["status"] == "late"
+    # The failed look is rolled back: the state is the one of the look before, one short.
+    assert world.state(cid)["status"] == "ok"
     assert world.state(cid)["sent_problem"] is True
+    assert world.ok_looks(cid) == RECOVERY_LOOKS - 1
 
     world.notifier.fail_all = False
-    outcomes = world.run(LEAVE - 1680)
+    outcomes = looks(world, LEAVE - 1740 + 30 * RECOVERY_LOOKS, [OK])[0]
     assert fields(only_outcome(outcomes, cid)) == (cid, "ok", "recovered", True, None)
     assert world.state(cid)["sent_problem"] is False
     assert len(world.notifier.sent) == 2
@@ -1013,12 +1044,16 @@ def test_two_commutes_of_one_user_have_separate_states(world):
     world.predictions.trips += trips_for(LEAVE, slack_s=OK, route_id="RB", trip_id="tb")
     world.run(LEAVE - 1800)
 
-    world.predictions.trips = trips_for(LEAVE, slack_s=OK, route_id="RA", trip_id="ta")
-    world.predictions.trips += trips_for(LEAVE, slack_s=LATE, route_id="RB", trip_id="tb")
-    outcomes = world.run(LEAVE - 1740)
+    outcomes = []
+    for i in range(RECOVERY_LOOKS):  # one recovers after its ok looks, two stays late
+        world.predictions.trips = trips_for(LEAVE, slack_s=OK, route_id="RA", trip_id="ta")
+        world.predictions.trips += trips_for(LEAVE, slack_s=LATE, route_id="RB", trip_id="tb")
+        outcomes.append(world.run(LEAVE - 1740 + 30 * i))
 
-    assert fields(only_outcome(outcomes, one)) == (one, "ok", "recovered", True, None)
-    assert fields(only_outcome(outcomes, two)) == (two, "late", "problem", True, None)
+    assert fields(only_outcome(outcomes[0], two)) == (two, "late", "problem", True, None)
+    assert fields(only_outcome(outcomes[0], one)) == (one, "ok", None, False, None)
+    assert fields(only_outcome(outcomes[-1], one)) == (one, "ok", "recovered", True, None)
+    assert fields(only_outcome(outcomes[-1], two)) == (two, "late", None, False, None)
     assert [r["kind"] for r in world.log(one)] == ["problem", "recovered"]
     assert [r["kind"] for r in world.log(two)] == ["problem"]
 
@@ -1069,9 +1104,15 @@ def test_the_state_lives_in_the_database_not_in_the_watcher(world):
     world.run(LEAVE - 600, world.watcher())
     # A brand new watcher with a brand new notifier still knows the problem was announced.
     world.run(LEAVE - 570, world.watcher())
+    # Each ok look is a new watcher too: the run of ok looks is kept in the database as well.
     world.predictions.trips = trips_for(LEAVE, slack_s=OK)
-    outcomes = world.run(LEAVE - 540, world.watcher())
+    for i in range(RECOVERY_LOOKS - 1):
+        quiet = world.run(LEAVE - 540 + 30 * i, world.watcher())
+        assert fields(only_outcome(quiet, cid)) == (cid, "ok", None, False, None)
+        assert world.ok_looks(cid) == i + 1
+    outcomes = world.run(LEAVE - 540 + 30 * (RECOVERY_LOOKS - 1), world.watcher())
     assert fields(only_outcome(outcomes, cid)) == (cid, "ok", "recovered", True, None)
+    assert world.ok_looks(cid) == 0
 
 
 # ---- daylight saving time ----------------------------------------------------------------------

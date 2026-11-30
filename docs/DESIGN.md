@@ -1155,16 +1155,22 @@ suggest_leave_by(spec, trips, *, step_s=60, max_back_s=3600) -> int | None
 `previous` is the `NotifyState` for this commute on this local date, or `None`.
 
 ```python
-NotifyState(status, sent_problem, sent_count, last_sent_slack_s)
+NotifyState(status, sent_problem, sent_count, last_sent_slack_s, ok_looks=0)
 Decision(kind: "problem" | "worse" | "recovered" | None, state)
 MAX_PROBLEM_MESSAGES = 3      # problem + worse messages per commute per local date
 WORSE_BY_S = 300
+RECOVERY_LOOKS = 4            # ok looks in a row before "back to normal" is sent
 ```
 
 - `unknown`: no message, and the state is returned as it was (`None` stays `None`).
-- `ok`: if a problem message went out and has not been followed by a recovery (`sent_problem`), the kind is `recovered` and `sent_problem` becomes `False`.
-  Otherwise no message.
+  It neither counts as an ok look nor breaks a run of them.
+- `ok`: with no problem message outstanding (`sent_problem` is `False`), no message, and `ok_looks` is 0.
+  With one outstanding, `ok_looks` goes up by one, and when it reaches `RECOVERY_LOOKS` the kind is `recovered`, `sent_problem` becomes `False` and `ok_looks` goes back to 0.
+  Before that, no message.
   The status is stored as `ok` either way.
+  `ok_looks` is what keeps a connection on the edge from sending a message at every look.
+  The replay is a step: a train caught by a second is `ok`, and missed by a second it costs a whole headway, so a prediction that moves a little flips the verdict between looks.
+  Without the count, each flip sent a recovery and then a new problem, up to six messages in a day.
 - `late` or `gap`:
   - With no problem message outstanding, the kind is `problem`, unless `sent_count` has reached `MAX_PROBLEM_MESSAGES`, in which case there is no message.
   - With one outstanding, the kind is `worse` when the status went from `gap` to `late`, or when the slack is at least `WORSE_BY_S` below `last_sent_slack_s`.
@@ -1172,7 +1178,7 @@ WORSE_BY_S = 300
     Otherwise no message.
   - A message sets `sent_problem = True`, adds one to `sent_count` and sets `last_sent_slack_s` to the verdict's slack.
     With no message those two fields stay as they were.
-  - The status is stored as the verdict's status either way.
+  - The status is stored as the verdict's status either way, and `ok_looks` goes back to 0: the run of ok looks starts again.
 - A new local date starts from `None`.
 
 `notify.format_message(name, verdict, kind, leave_by, tz) -> str`:
@@ -1197,7 +1203,7 @@ Migration `0004_commutes.sql` adds (`0003_route_pattern.sql` adds the patterns o
 - `commute(id, user_id -> app_user on delete cascade, name, days, leave_time, arrive_by, start_walk_s, end_walk_s, margin_s, gap_s, active, created_at)`.
 - `commute_leg(commute_id -> commute on delete cascade, position, kind, route_id, from_station_id, to_station_id, direction, walk_s)`, primary key `(commute_id, position)`.
 - `phone_verification(user_id -> app_user on delete cascade primary key, phone, code_hash, expires_at, attempts, sends, window_started_at)`.
-- `notify_state(commute_id -> commute on delete cascade, service_date, status, sent_problem, sent_count, last_sent_slack_s)`, primary key `(commute_id, service_date)`.
+- `notify_state(commute_id -> commute on delete cascade, service_date, status, sent_problem, sent_count, last_sent_slack_s, ok_looks)`, primary key `(commute_id, service_date)`.
 - `notification_log(id, commute_id -> commute on delete cascade, service_date, kind, body, error, created_at)`.
 
 `commute_repo.py` is the only code that touches them.
