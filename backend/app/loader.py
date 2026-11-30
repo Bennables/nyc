@@ -89,8 +89,8 @@ def store(conn: psycopg.Connection, ds: Dataset, links: list[Link], version: int
             ),
         )  # fmt: skip
         counts["subway_station"] = _copy(
-            cur, "subway_station", ("id", "name", "lat", "lon"),
-            ((s.id, s.name, s.lat, s.lon) for s in ds.stations.values()),
+            cur, "subway_station", ("id", "name", "lat", "lon", "in_station_transfer_s"),
+            ((s.id, s.name, s.lat, s.lon, s.in_station_transfer_s) for s in ds.stations.values()),
         )  # fmt: skip
         counts["subway_station_route"] = _copy(
             cur, "subway_station_route", ("station_id", "route_id"),

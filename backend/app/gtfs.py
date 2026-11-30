@@ -64,6 +64,9 @@ class Station:
     lon: float
     route_ids: tuple[str, ...]
     transfers: tuple[Transfer, ...] = ()
+    # Seconds the MTA gives to change trains inside this station (transfers.txt, a row from the
+    # station to itself). None when the feed has no such row.
+    in_station_transfer_s: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,11 +281,13 @@ def _load_subway(gtfs_dir: Path, ds: Dataset) -> None:
     platform_parent = {s["stop_id"]: s["parent_station"] for s in stop_rows if s["parent_station"]}
 
     transfers: dict[str, list[Transfer]] = defaultdict(list)
+    in_station: dict[str, int] = {}
     for t in _rows(gtfs_dir / "transfers.txt"):
-        if t["from_stop_id"] != t["to_stop_id"]:  # self-transfers only encode in-station time
-            transfers[t["from_stop_id"]].append(
-                Transfer(t["to_stop_id"], int(t["min_transfer_time"] or 0))
-            )
+        seconds = int(t["min_transfer_time"] or 0)
+        if t["from_stop_id"] == t["to_stop_id"]:  # a self-transfer is the time inside the station
+            in_station[t["from_stop_id"]] = seconds
+        else:
+            transfers[t["from_stop_id"]].append(Transfer(t["to_stop_id"], seconds))
 
     trip_route, shape_routes = _shape_routes(gtfs_dir)
     station_routes = _scan_stop_times(
@@ -300,6 +305,7 @@ def _load_subway(gtfs_dir: Path, ds: Dataset) -> None:
                 sorted(station_routes.get(s["stop_id"], ()), key=lambda r: ds.routes[r].sort_order)
             ),
             transfers=tuple(sorted(transfers[s["stop_id"]], key=lambda t: t.to_station_id)),
+            in_station_transfer_s=in_station.get(s["stop_id"]),
         )
     ds.lines.extend(_load_lines(gtfs_dir, shape_routes))
     ds.route_patterns = _scan_patterns(gtfs_dir / "stop_times.txt", trip_route, platform_parent)

@@ -15,8 +15,12 @@ import psycopg
 from . import repo
 from .patterns import infer_direction
 
-# What a change of train in one station takes, when the data has no figure for it.
+# What a change of train in one station takes, when the MTA's data has no figure for the station.
 SAME_STATION_TRANSFER_S = 120
+# No change of train takes less than this, whatever the data says: the MTA gives 0 seconds for
+# stations where both trains use one platform, but the doors still open and the rider still steps
+# across. Without a floor, a train leaving the second the other arrives would count as caught.
+MIN_TRANSFER_S = 60
 
 
 class CommuteError(ValueError):
@@ -61,16 +65,25 @@ def _direction(conn: psycopg.Connection, ride: dict[str, Any]) -> str:
 
 
 def _walk_between(conn: psycopg.Connection, a: str, b: str) -> int:
-    """Seconds to get from station `a` to station `b` to board the next train."""
+    """Seconds to get from station `a` to station `b` to board the next train.
+
+    The MTA's own figure when there is one (never under `MIN_TRANSFER_S`), else a walk worked out
+    from the distance, else the commute is refused. Changing trains inside one station takes the
+    station's own time, or `SAME_STATION_TRANSFER_S` if the data has none.
+    """
     if a == b:
-        return SAME_STATION_TRANSFER_S
+        row = conn.execute(
+            "SELECT in_station_transfer_s FROM subway_station WHERE id = %s", (a,)
+        ).fetchone()
+        seconds = row["in_station_transfer_s"] if row else None
+        return max(SAME_STATION_TRANSFER_S if seconds is None else seconds, MIN_TRANSFER_S)
     official = conn.execute(
         "SELECT min_transfer_time FROM subway_transfer "
         "WHERE from_station_id = %s AND to_station_id = %s",
         (a, b),
     ).fetchone()
     if official is not None:
-        return official["min_transfer_time"]
+        return max(official["min_transfer_time"], MIN_TRANSFER_S)
     nearby = conn.execute(
         "SELECT walk_seconds FROM proximity_link WHERE from_mode = 'subway' AND from_id = %s "
         "AND to_mode = 'subway' AND to_id = %s",

@@ -60,7 +60,16 @@ ROCKAWAY_PARK = "H15"  # Rockaway Park-Beach 116 St (A, H)
 A_COLUMBUS_CIRCLE = "A24"  # 59 St-Columbus Circle (A, B, C, D)
 A_FOURTEENTH = "A31"  # 14 St (A, C, E)
 
-SAME_STATION_WALK_S = 120  # spec 15.8, SAME_STATION_TRANSFER_S
+# Change of train inside one station (transfers.txt rows from a station to itself, spec 15.8).
+# 125 (59 St-Columbus Circle): 180 s.  128 (34 St-Penn Station): 300 s.  635 (Union Sq): 0 s, so the
+# floor applies.  226 (116 St, 2 and 3): no row at all, so the fallback applies.
+LINCOLN_CENTER = "124"  # 66 St-Lincoln Center (1, 2), after 125 going N
+PENN_STATION_123 = "128"  # 34 St-Penn Station (1, 2, 3)
+HARLEM_116 = "226"  # 116 St (2, 3)
+HARLEM_135 = "224"  # 135 St (2, 3), north of 116 St
+CENTRAL_PARK_NORTH = "227"  # 110 St-Central Park North (2, 3), south of 116 St
+SAME_STATION_FALLBACK_WALK_S = 120  # spec 15.8, SAME_STATION_TRANSFER_S
+MIN_TRANSFER_S = 60  # spec 15.8, MIN_TRANSFER_S
 
 
 # --- Request and response builders -----------------------------------------------------------

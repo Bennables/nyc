@@ -25,6 +25,7 @@ from .commute_helpers import (
     A_FOURTEENTH,
     BEDFORD_L,
     BROOKLYN_BRIDGE,
+    CENTRAL_PARK_NORTH,
     COLUMBUS_CIRCLE,
     FIFTY_NINTH_456,
     FOURTEENTH_ST_123,
@@ -32,10 +33,15 @@ from .commute_helpers import (
     GRAND_CENTRAL_7,
     GRAND_CENTRAL_456,
     GRAND_CENTRAL_GS,
+    HARLEM_116,
+    HARLEM_135,
     JSON,
     LEFFERTS,
+    LINCOLN_CENTER,
+    MIN_TRANSFER_S,
+    PENN_STATION_123,
     ROCKAWAY_PARK,
-    SAME_STATION_WALK_S,
+    SAME_STATION_FALLBACK_WALK_S,
     TIMES_SQ_7,
     TIMES_SQ_123,
     TIMES_SQ_GS,
@@ -405,19 +411,54 @@ def test_reversing_the_stations_flips_the_direction_letter(alice, route, a, b):
 # --- walks between rides (spec 15.8) ---------------------------------------------------------
 
 
-def test_a_transfer_at_the_same_station_walks_120_seconds(alice):
-    # The 4 and the 6 both call at 14 St-Union Sq, and both run S from Grand Central.
+def _transfer_walks(out):
+    return [leg["walk_s"] for leg in out["legs"] if leg["kind"] == "walk"]
+
+
+def test_a_same_station_transfer_uses_the_official_time(alice):
+    # The 1 to 59 St-Columbus Circle, then the 2 on from there: transfers.txt says 180 s.
+    rides = [pick("1", TIMES_SQ_123, COLUMBUS_CIRCLE), pick("2", COLUMBUS_CIRCLE, LINCOLN_CENTER)]
+    out = create(alice, commute_body(rides))
+    assert cores(out["legs"]) == [
+        ride_leg("1", TIMES_SQ_123, COLUMBUS_CIRCLE, "N"),
+        walk_leg(180),
+        ride_leg("2", COLUMBUS_CIRCLE, LINCOLN_CENTER, "N"),
+    ]
+
+
+def test_a_longer_same_station_transfer(alice):
+    # 34 St-Penn Station is 300 s in transfers.txt, not the 120 s of the old constant.
+    rides = [
+        pick("1", COLUMBUS_CIRCLE, PENN_STATION_123),
+        pick("2", PENN_STATION_123, FOURTEENTH_ST_123),
+    ]
+    assert _transfer_walks(create(alice, commute_body(rides))) == [300]
+
+
+def test_a_same_station_transfer_is_never_shorter_than_the_floor(alice):
+    # The 4 and the 6 change at Union Sq, and transfers.txt says 0 s (same platform). No change of
+    # train takes no time at all, so the floor applies.
     rides = [
         pick("4", GRAND_CENTRAL_456, UNION_SQ_456),
         pick("6", UNION_SQ_456, BROOKLYN_BRIDGE),
     ]
     out = create(alice, commute_body(rides))
-    assert SAME_STATION_WALK_S == 120
+    assert MIN_TRANSFER_S == 60
     assert cores(out["legs"]) == [
         ride_leg("4", GRAND_CENTRAL_456, UNION_SQ_456, "S"),
-        walk_leg(120),
+        walk_leg(MIN_TRANSFER_S),
         ride_leg("6", UNION_SQ_456, BROOKLYN_BRIDGE, "S"),
     ]
+
+
+def test_a_station_with_no_same_station_time_falls_back(alice):
+    # 116 St has no row from itself to itself in transfers.txt.
+    rides = [
+        pick("3", HARLEM_135, HARLEM_116),
+        pick("2", HARLEM_116, CENTRAL_PARK_NORTH),
+    ]
+    assert SAME_STATION_FALLBACK_WALK_S == 120
+    assert _transfer_walks(create(alice, commute_body(rides))) == [SAME_STATION_FALLBACK_WALK_S]
 
 
 def test_a_transfer_between_two_stations_uses_the_subway_transfer_time(alice):
@@ -794,7 +835,7 @@ def test_put_can_add_a_ride_and_fills_the_walk(alice):
     rides = [pick("4", GRAND_CENTRAL_456, UNION_SQ_456), pick("6", UNION_SQ_456, BROOKLYN_BRIDGE)]
     changed = alice.put(f"/api/commutes/{out['id']}", json=commute_body(rides)).json()
     assert [leg["kind"] for leg in changed["legs"]] == ["ride", "walk", "ride"]
-    assert changed["legs"][1]["walk_s"] == 120
+    assert changed["legs"][1]["walk_s"] == MIN_TRANSFER_S
 
 
 def test_put_leaves_other_commutes_alone(alice):
@@ -856,7 +897,7 @@ def test_delete_leaves_other_commutes_alone(alice):
 
 
 def two_ride_body(**over: Any) -> dict[str, Any]:
-    """4 to Union Sq, a 120 s walk, then the 6: the stops are on the S platforms."""
+    """4 to Union Sq, a 60 s walk, then the 6: the stops are on the S platforms."""
     rides = [pick("4", GRAND_CENTRAL_456, UNION_SQ_456), pick("6", UNION_SQ_456, BROOKLYN_BRIDGE)]
     return commute_body(rides, **over)
 
@@ -981,15 +1022,21 @@ def test_a_train_in_the_year_2100_makes_the_commute_late(alice, store):
     [
         # The 6 trains board 14 St-Union Sq at +719, +720 and +800 s after the 4 gets there.
         # A transfer walk of w seconds catches the first one that boards at or after +600 + w.
-        (0, 1000),
-        (120, 1100),  # +719 is missed by one second, +720 is caught
-        (200, 1300),  # +800 is caught exactly on the second
+        (0, 1000),  # given by the user
+        (60, 1000),  # worked out: Union Sq is 0 s in the data, so the 60 s floor applies
+        (120, 1100),  # given by the user: +719 is missed by one second, +720 is caught
+        (200, 1300),  # given by the user: +800 is caught exactly on the second
     ],
 )
 def test_the_walk_between_rides_decides_which_train_is_caught(alice, store, walk_s, expected_end):
     rides = [
         pick("4", GRAND_CENTRAL_456, UNION_SQ_456),
-        pick("6", UNION_SQ_456, BROOKLYN_BRIDGE, transfer_walk_s=None if walk_s == 120 else walk_s),
+        pick(
+            "6",
+            UNION_SQ_456,
+            BROOKLYN_BRIDGE,
+            transfer_walk_s=None if walk_s == MIN_TRANSFER_S else walk_s,
+        ),
     ]
     out = create(alice, commute_body(rides, end_walk_s=240))
     assert [leg["walk_s"] for leg in out["legs"] if leg["kind"] == "walk"] == [walk_s]
