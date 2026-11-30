@@ -7,8 +7,8 @@ The full design at an earlier version can be viewed from git with the command gi
 
 | Version | Date       | Kind   | What changed                                     | Commits                                                                     | Details                           |
 | ------- | ---------- | ------ | ------------------------------------------------ | --------------------------------------------------------------------------- | --------------------------------- |
-| 0.5.2   | 2026-11-30 | system | one message for a connection on the edge | pending | [v0.5.2.md](versions/v0.5.2.md)   |
-| 0.5.1   | 2026-11-30 | system | changing trains in a station uses the MTA's time | pending | [v0.5.1.md](versions/v0.5.1.md)   |
+| 0.5.2   | 2026-11-30 | system | one message for a connection on the edge | `be53a8b` | [v0.5.2.md](versions/v0.5.2.md)   |
+| 0.5.1   | 2026-11-30 | system | changing trains in a station uses the MTA's time | `6193bd8` | [v0.5.1.md](versions/v0.5.1.md)   |
 | 0.5.0   | 2026-11-25 | system | commutes: sign in, save one, get a text when it is at risk | `2f37fc1`, `773e94d`, `5e90bb6`, `19b4f3a`, `cc853d6`, `13a80dc`, `80efaf4`, `2f6570b` | [v0.5.0.md](versions/v0.5.0.md)   |
 | 0.4.1   | 2026-11-18 | system | train direction, following a train, stream log   | `c6c0464`, `c2caf32`                                                        | [v0.4.1.md](versions/v0.4.1.md)   |
 | 0.4.0   | 2026-11-18 | system | live subway trains on the map                    | `f2dc299`, `89374a8`, `cbfe971`, `95d7b6a`, `bbd93ed`, `d6a5e15`, `e5901d8` | [v0.4.0.md](versions/v0.4.0.md)   |
